@@ -101,7 +101,7 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         if path.endswith('/reports/InventoryValuationSummary'):
             return _response(200, _inventory_valuation(CUTOFF, self.inventory))
         entity, where, start, _size = QUERY.fullmatch(params['query']).groups()
-        rows = _queried(self.intuit[entity], where) if start == '1' else []
+        rows = _queried(self.intuit.get(entity, []), where) if start == '1' else []
         return _response(200, {'QueryResponse': {entity: rows} if rows else {}})
 
     def _moves(self):

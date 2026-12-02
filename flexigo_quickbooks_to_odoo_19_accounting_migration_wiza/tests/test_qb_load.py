@@ -125,7 +125,7 @@ class TestQbLoad(RelayStandIn, TransactionCase):
         if path == 'v3/company/9130/reports/InventoryValuationSummary':   # no stock: test_qb_stock
             return _response(200, _inventory_valuation(params['report_date']))
         entity, where, start, _size = QUERY.fullmatch(params['query']).groups()
-        rows = _queried(self.intuit[entity], where) if start == '1' else []
+        rows = _queried(self.intuit.get(entity, []), where) if start == '1' else []
         return _response(200, {'QueryResponse': {entity: rows} if rows else {}})
 
     def _engine(self, run_type):

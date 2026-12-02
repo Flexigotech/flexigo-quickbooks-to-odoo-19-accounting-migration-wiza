@@ -33,10 +33,15 @@ def _queried(rows, where):
     return [row for row in rows if row.get('Active') is not False or where == ACTIVE_TOO]
 
 
-TYPES = ['account', 'taxcode', 'term', 'class', 'location', 'customer', 'vendor', 'item', 'invoice', 'creditmemo',
+TYPES = ['companyinfo', 'preferences', 'account', 'taxagency', 'taxrate', 'taxcode', 'term', 'class', 'location',
+         'customer', 'vendor', 'item', 'invoice', 'creditmemo',
          'bill', 'vendorcredit', 'custom']
 QUERIES = [
+    "SELECT * FROM CompanyInfo STARTPOSITION 1 MAXRESULTS 1000",
+    "SELECT * FROM Preferences STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Account WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
+    "SELECT * FROM TaxAgency STARTPOSITION 1 MAXRESULTS 1000",
+    "SELECT * FROM TaxRate STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM TaxCode STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Term WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Class WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
@@ -51,7 +56,8 @@ QUERIES = [
     "SELECT * FROM Bill WHERE Balance > '0' STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM VendorCredit STARTPOSITION 1 MAXRESULTS 1000",
 ]
-COUNTS = {'account': 1, 'taxcode': 1, 'class': 1, 'location': 1, 'customer': 1001, 'vendor': 1, 'item': 1, 'invoice': 1,
+COUNTS = {'companyinfo': 1, 'preferences': 1, 'account': 1, 'taxagency': 1, 'taxrate': 1, 'taxcode': 1, 'class': 1,
+          'location': 1, 'customer': 1001, 'vendor': 1, 'item': 1, 'invoice': 1,
           'creditmemo': 1, 'bill': 1, 'vendorcredit': 1, 'custom': 2}
 
 
@@ -103,6 +109,10 @@ class TestQbExtract(RelayStandIn, TransactionCase):
         self.intuit = {   # the QuickBooks Online company: rows of each entity, in Intuit's JSON
             'Account': [{'Id': '33', 'Name': 'Checking', 'FullyQualifiedName': 'Checking', 'AcctNum': '1010',
                          'Active': True}],
+            'CompanyInfo': [{'Id': '1', 'CompanyName': 'Sandbox Co', 'Country': 'US'}],
+            'Preferences': [{'Id': '1', 'CurrencyPrefs': {'HomeCurrency': {'value': 'USD'}}}],
+            'TaxAgency': [{'Id': '1', 'DisplayName': 'Arizona Dept. of Revenue', 'TaxTrackedOnSales': True}],
+            'TaxRate': [{'Id': '1', 'Name': 'AZ State tax', 'RateValue': 7.1, 'AgencyRef': {'value': '1'}}],
             'TaxCode': [{'Id': '2', 'Name': 'TAX', 'Active': True}],
             'Term': [],
             'Class': [{'Id': '5', 'Name': 'East', 'FullyQualifiedName': 'East', 'Active': True}],
