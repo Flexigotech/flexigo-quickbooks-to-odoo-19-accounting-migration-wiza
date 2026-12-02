@@ -180,7 +180,7 @@
     <div class="col-md-4" style="margin-bottom:16px;">
       <div style="background-color:#ffffff;border:1px solid #E3E6F0;border-radius:10px;padding:20px;height:100%;box-shadow:0 4px 14px rgba(14,20,36,0.10);">
         <h3 style="font-size:18px;font-weight:700;color:#0E1424;margin:0 0 8px 0;">3. Reconcile</h3>
-        <p style="font-size:14px;color:#3A4152;margin:0;">Compares Odoo with QuickBooks account by account, open item by open item and item by item. A difference of more than 0.01 blocks Reconciled.</p>
+        <p style="font-size:14px;color:#3A4152;margin:0;">Compares Odoo with QuickBooks account by account, open item by open item, item by item and, for each tax agency, the tax balance. A difference of more than 0.01 blocks Reconciled.</p>
       </div>
     </div>
   </div>
@@ -218,7 +218,7 @@
     <div class="tab-pane active" id="qbm-features" role="tabpanel">
       <div style="background-color:#FBFAFF;padding:20px;border-radius:0 0 10px 10px;">
         <h3 style="font-size:18px;font-weight:700;color:#0E1424;margin:0 0 8px 0;">Extraction from QuickBooks Online (requires FlexigoTech Cloud subscription)</h3>
-        <p style="font-size:14px;color:#3A4152;margin:0 0 8px 0;">Extract on a migration run reads, 1,000 records a page: accounts, tax codes, terms, classes, departments, customers, vendors, items, open invoices, open bills, every credit memo and vendor credit, and the Trial Balance to the day of the extraction, with the Inventory Valuation Summary at the same date. Everything goes into the migration staging of the project.</p>
+        <p style="font-size:14px;color:#3A4152;margin:0 0 8px 0;">Extract on a migration run reads, 1,000 records a page: the company and its preferences (country, home currency), accounts, tax agencies, tax rates, tax codes, terms, classes, departments, customers, vendors, items, open invoices, open bills, every credit memo and vendor credit, and the Trial Balance to the day of the extraction, with the Inventory Valuation Summary at the same date. Everything goes into the migration staging of the project.</p>
         <p style="font-size:14px;color:#3A4152;margin:0;">If FlexigoTech Cloud stops answering or the service ends, the run pauses where it was and goes on by itself when it can. The staging is never deleted.</p>
       </div>
       <div style="background-color:#ffffff;padding:20px;">
@@ -229,7 +229,8 @@
           <li style="margin-bottom:4px;">Customers and vendors become partners; inventory, non-inventory and service items become products, with their income and expense accounts once those are loaded.</li>
           <li style="margin-bottom:4px;">Terms with due days become payment terms, with their early payment discount.</li>
           <li style="margin-bottom:4px;">Classes and departments become analytic accounts in the plan of the dimension mapping.</li>
-          <li>A tax code is never created as a tax. Date-driven terms and unmapped accounts, classes and departments are listed in the run instead of being guessed.</li>
+          <li style="margin-bottom:4px;">Every edition of QuickBooks Online (US, Canada, UK, Australia, France, India): the country of the QuickBooks company is checked against the company and its localization in Odoo. Each tax code becomes the tax of your localization with the same use and percentage, or a new tax that posts to the account of its tax agency; several rates make a group. Items get their sales and purchase taxes, and a customer with another default tax code gets the fiscal position of your localization that maps it.</li>
+          <li>Reverse charge and foreign tax rates, date-driven terms and unmapped accounts, classes and departments are listed in the run instead of being guessed.</li>
         </ul>
       </div>
       <div style="background-color:#FBFAFF;padding:20px;">
