@@ -114,8 +114,9 @@ RECONCILIATION_TOLERANCE = 0.01
 # Intuit writes the country as a code ("US" in its CompanyInfo samples); its name or the older UK/USA are read too.
 QBO_COUNTRIES = {'USA': 'US', 'UNITED STATES': 'US', 'CANADA': 'CA', 'UK': 'GB', 'UNITED KINGDOM': 'GB',
                  'AUSTRALIA': 'AU', 'FRANCE': 'FR', 'INDIA': 'IN'}
-QBO_CHARTS = {'US': ('generic_coa',), 'CA': ('ca_2023',), 'GB': ('uk',), 'AU': ('au',),
-              'FR': ('fr', 'fr_asso', 'fr_comp'), 'IN': ('in',)}
+# xi (Northern Ireland, Odoo 19+) is a child of uk and in_sch3 (Odoo 20) of in: they are the same localization
+QBO_CHARTS = {'US': ('generic_coa',), 'CA': ('ca_2023',), 'GB': ('uk', 'xi'), 'AU': ('au',),
+              'FR': ('fr', 'fr_asso', 'fr_comp'), 'IN': ('in', 'in_sch3')}
 QBO_LOCALIZATIONS = {'US': 'l10n_us', 'CA': 'l10n_ca', 'GB': 'l10n_uk', 'AU': 'l10n_au', 'FR': 'l10n_fr', 'IN': 'l10n_in'}
 # the side of a tax code and the account of its agency the tax is tracked on (IntuitNamesTypes.xsd, TaxAgency)
 QBO_TAX_SIDES = {'sale': ('SalesTaxRateList', 'TaxTrackedOnSales', 'TaxTrackedOnSalesAccountRef'),
@@ -692,6 +693,15 @@ class QbConnection(models.Model):
                               module=QBO_LOCALIZATIONS[country]))
         return None
 
+    def _qb_check_company(self, project):
+        """R-k of equipo-marc (I1): the edition, localization and home currency of the staged CompanyInfo and Preferences,
+        checked by the load run before each batch (the engine logs a record's error and goes on): UserError."""
+        for object_type, check in (('companyinfo', self._qb_check_edition), ('preferences', self._qb_check_preferences)):
+            staging = self.env['migration.staging.record'].search([('project_id', '=', project.id),
+                                                                   ('object_type', '=', object_type)], limit=1)
+            if staging:
+                check(staging, staging.raw_payload or {})
+
     def _qb_check_preferences(self, staging, row):
         """Cola 1112: the home currency of QuickBooks (Preferences.CurrencyPrefs.HomeCurrency) is the company's, as the
         Trial Balance will need; said here, before anything is loaded."""
@@ -742,6 +752,10 @@ class QbConnection(models.Model):
         company = project.company_id
         Tax = self.env['account.tax'].with_company(company)
         children = Tax
+        if any(detail.get('TaxTypeApplicable') in ('TaxOnAmountPlusTax', 'TaxOnTax') for detail in details):
+            # a tax on the amount plus another tax (Finance.xsd, TaxTypeApplicablityEnum) is no plain tax of a group
+            raise UserError(_('The tax code %(code)s is a compound tax (a rate on the amount plus another tax): map it to '
+                              'a tax of Odoo in the mapping set of the project.', code=code.get('Name')))
         for detail in details:
             rate_id = (detail.get('TaxRateRef') or {}).get('value')
             rate = self._qb_staged(project, 'taxrate', rate_id)
@@ -749,7 +763,7 @@ class QbConnection(models.Model):
                 raise UserError(_('The tax code %(code)s has a rate with no percentage, or a reverse charge or foreign '
                                   'tax: map it to a tax of Odoo in the mapping set of the project.',
                                   code=code.get('Name')))
-            children |= self._qb_rate_tax(project, side, rate_id, rate)
+            children |= self._qb_rate_tax(project, side, rate_id, rate, code, children)
         if len(children) == 1:
             return children
         group = Tax.search([*Tax._check_company_domain(company), ('amount_type', '=', 'group'),
@@ -759,18 +773,34 @@ class QbConnection(models.Model):
             'company_id': company.id, 'children_tax_ids': [Command.set(children.ids)],
             'country_id': company.account_fiscal_country_id.id, 'tax_group_id': self._qb_tax_group(company).id})
 
-    def _qb_rate_tax(self, project, side, rate_id, rate):
-        """One rate on one side: the tax it already became, else the first tax of the company's localization with that
-        use and percentage, else a new tax that posts to the account its agency tracks that side on (when loaded)."""
+    def _qb_rate_tax(self, project, side, rate_id, rate, code, children):
+        """One rate on one side: the tax it already became, else the tax of the company's localization with that use and
+        percentage, else a new tax that posts to the account its agency tracks that side on (when loaded). R-k of
+        equipo-marc: a tax another rate of the project became, or one of the other rates of the code (children), is not
+        taken again (a group adds its taxes up: CGST 9 + SGST 9 is 18); of several taxes of the localization, the
+        company's default one of that side is taken, else none is guessed (Canada's 7 % PST of BC and of MB, Australia's
+        0 % GST-free and export): the code is mapped by hand."""
         company = project.company_id
         Tax = self.env['account.tax'].with_company(company)
         key = '%s/%s' % (rate_id, side)
         tax = self._qb_linked(project, 'taxrate', key)
         if not tax:
             amount = float(rate['RateValue'])
+            taken = self.env['migration.record.link'].search([('project_id', '=', project.id),
+                                                              ('object_type', '=', 'taxrate'),
+                                                              ('res_model', '=', 'account.tax')]).mapped('res_id')
             tax = Tax.search([*Tax._check_company_domain(company), ('type_tax_use', '=', side),
                               ('amount_type', '=', 'percent'), ('amount', '=', amount),
-                              ('country_id', '=', company.account_fiscal_country_id.id)], order='sequence, id', limit=1)
+                              ('country_id', '=', company.account_fiscal_country_id.id),
+                              ('id', 'not in', taken + children.ids)], order='sequence, id')
+            if len(tax) > 1:
+                default = company.account_sale_tax_id if side == 'sale' else company.account_purchase_tax_id
+                if default not in tax:
+                    raise UserError(_('The tax code %(code)s has a rate of %(amount)s%% and %(company)s has several taxes '
+                                      'of that use and percentage (%(taxes)s): map the code to one of them in the mapping '
+                                      'set of the project.', code=code.get('Name'), amount=amount, company=company.name,
+                                      taxes=', '.join(sorted(tax.mapped('name')))))
+                tax = default
             if not tax:
                 agency = self._qb_staged(project, 'taxagency', (rate.get('AgencyRef') or {}).get('value'))
                 account = self._qb_linked(project, 'account', (agency.get(QBO_TAX_SIDES[side][2]) or {}).get('value'))
@@ -819,6 +849,7 @@ class QbConnection(models.Model):
                                                              ('object_type', '=', 'taxrate')])
         for agency in agencies:
             row = agency.raw_payload or {}
+            lines = {}   # the account of QuickBooks (or the side, with none) → its sides and the accounts of Odoo
             for side, (_rates, tracked, account_ref) in QBO_TAX_SIDES.items():
                 source = self._qb_linked(project, 'account', (row.get(account_ref) or {}).get('value'))
                 if not row.get(tracked) and not source:
@@ -827,14 +858,19 @@ class QbConnection(models.Model):
                 for rate in rates.filtered(
                         lambda r: ((r.raw_payload or {}).get('AgencyRef') or {}).get('value') == agency.source_id):
                     taxes |= self._qb_linked(project, 'taxrate', '%s/%s' % (rate.source_id, side)) or taxes
-                accounts = taxes.invoice_repartition_line_ids.filtered(
-                    lambda line: line.repartition_type == 'tax').account_id
+                # R-k of equipo-marc (m3): one account for both sides is one balance, compared once
+                key = source.id if source else side
+                sides, accounts = lines.get(key, ([], self.env['account.account']))
+                lines[key] = (sides + [side], accounts | taxes.invoice_repartition_line_ids.filtered(
+                    lambda line: line.repartition_type == 'tax').account_id)
+            for key, (sides, accounts) in lines.items():
                 target = sum(total for _account, total in Line._read_group(
                     [('company_id', '=', company.id), ('parent_state', '=', 'posted'), ('date', '<=', cutoff),
                      ('account_id', 'in', accounts.ids)], ['account_id'], ['balance:sum'])) if accounts else 0.0
+                side = '+'.join(sides)
                 self._qb_tie_out(project, 'tax', '%s/%s' % (agency.normalized_name or agency.source_id, side),
                                  _('Tax of %(agency)s (%(side)s)', agency=agency.normalized_name, side=side),
-                                 balances.get(source.id, 0.0) if source else 0.0, target)
+                                 balances.get(key, 0.0), target)
 
     def _qb_load_opening(self, staging, report):
         """BW plan §2.1: the Trial Balance at its end date becomes ONE posted opening entry, made once (its link), and
@@ -1256,6 +1292,19 @@ class MigrationRun(models.Model):
         if run_type == 'extract':
             for run in self.filtered(lambda r: r.source_ref._name == 'qb.connection'):
                 run.source_ref._qb_check_extract()
+
+    def _load_next_batch(self):
+        """Cola 1112, R-k of equipo-marc (I1): a QuickBooks Online company of another edition, localization or home
+        currency than the company of the project loads nothing: the run fails with why before each batch (the engine
+        logs the error of one record and goes on with the others). Load again once the company is the right one."""
+        conn = self.source_ref
+        if conn and conn._name == 'qb.connection' and conn.exists():
+            try:
+                conn._qb_check_company(self.project_id)
+            except UserError as error:
+                self.write({'state': 'failed', 'error_messages': error.args[0]})
+                return None
+        return super()._load_next_batch()
 
 class MigrationProject(models.Model):
     _inherit = 'migration.project'

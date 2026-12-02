@@ -15,10 +15,12 @@ does not keep QuickBooks and Odoo in step after the move, and it does not bring 
 From **QuickBooks Online** (Intuit's Accounting API) it brings:
 
 - the company (its country, the edition of QuickBooks Online, and its home currency), checked against the company and
-  the localization of Odoo (l10n_us, l10n_ca, l10n_uk, l10n_au, l10n_fr, l10n_in) before anything is loaded;
+  the localization of Odoo (l10n_us, l10n_ca, l10n_uk, l10n_au, l10n_fr, l10n_in) before anything is loaded (the load
+  stops when they do not match);
 - accounts, payment terms, classes, departments, customers, vendors and items;
 - tax codes with their tax rates and tax agencies, as the taxes of the localization of the company with the same use
-  and percentage, or new ones that post to the account of their agency (several rates make a group), given to the
+  and percentage (the company's default one when there are several, else the load asks to map the code), or new ones
+  that post to the account of their agency (several rates make a group, one tax per rate), given to the
   items; a customer whose default tax code is another sales tax gets the fiscal position of the localization that
   maps it, if there is one;
 - the Trial Balance at the day of the extraction, which becomes one posted opening entry, with one line per open
