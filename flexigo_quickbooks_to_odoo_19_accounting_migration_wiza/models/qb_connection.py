@@ -115,9 +115,11 @@ RECONCILIATION_TOLERANCE = 0.01
 QBO_COUNTRIES = {'USA': 'US', 'UNITED STATES': 'US', 'CANADA': 'CA', 'UK': 'GB', 'UNITED KINGDOM': 'GB',
                  'AUSTRALIA': 'AU', 'FRANCE': 'FR', 'INDIA': 'IN'}
 # xi (Northern Ireland, Odoo 19+) is a child of uk and in_sch3 (Odoo 20) of in: they are the same localization
-QBO_CHARTS = {'US': ('generic_coa',), 'CA': ('ca_2023',), 'GB': ('uk', 'xi'), 'AU': ('au',),
+# us (l10n_us_account, Odoo 19+, installed with account) is the chart Odoo gives a US company
+QBO_CHARTS = {'US': ('generic_coa', 'us'), 'CA': ('ca_2023',), 'GB': ('uk', 'xi'), 'AU': ('au',),
               'FR': ('fr', 'fr_asso', 'fr_comp'), 'IN': ('in', 'in_sch3')}
-QBO_LOCALIZATIONS = {'US': 'l10n_us', 'CA': 'l10n_ca', 'GB': 'l10n_uk', 'AU': 'l10n_au', 'FR': 'l10n_fr', 'IN': 'l10n_in'}
+QBO_LOCALIZATIONS = {'US': 'l10n_us', 'CA': 'l10n_ca', 'GB': 'l10n_uk', 'AU': 'l10n_au', 'FR': 'l10n_fr',
+                     'IN': 'l10n_in'}
 # the side of a tax code and the account of its agency the tax is tracked on (IntuitNamesTypes.xsd, TaxAgency)
 QBO_TAX_SIDES = {'sale': ('SalesTaxRateList', 'TaxTrackedOnSales', 'TaxTrackedOnSalesAccountRef'),
                  'purchase': ('PurchaseTaxRateList', 'TaxTrackedOnPurchases', 'TaxOnPurchasesAccountRef')}
@@ -777,7 +779,8 @@ class QbConnection(models.Model):
         equipo-marc: a tax another rate of the project became, or one of the other rates of the code (children), is not
         taken again (a group adds its taxes up: CGST 9 + SGST 9 is 18); of several taxes of the localization, the
         company's default one of that side is taken, else none is guessed (Canada's 7 % PST of BC and of MB, Australia's
-        0 % GST-free and export): the code is mapped by hand."""
+        0 % GST-free and export): the code is mapped by hand. R-k of equipo-marc (m1, 1.1.6): a tax that includes the
+        price unlike a new tax of the company would is never taken (QuickBooks rates are on the amount without tax)."""
         company = project.company_id
         Tax = self.env['account.tax'].with_company(company)
         key = '%s/%s' % (rate_id, side)
@@ -787,10 +790,12 @@ class QbConnection(models.Model):
             taken = self.env['migration.record.link'].search([('project_id', '=', project.id),
                                                               ('object_type', '=', 'taxrate'),
                                                               ('res_model', '=', 'account.tax')]).mapped('res_id')
+            included = Tax.new({'company_id': company.id}).price_include
             tax = Tax.search([*Tax._check_company_domain(company), ('type_tax_use', '=', side),
                               ('amount_type', '=', 'percent'), ('amount', '=', amount),
                               ('country_id', '=', company.account_fiscal_country_id.id),
-                              ('id', 'not in', taken + children.ids)], order='sequence, id')
+                              ('id', 'not in', taken + children.ids)], order='sequence, id').filtered(
+                lambda candidate: candidate.price_include == included)
             if len(tax) > 1:
                 default = company.account_sale_tax_id if side == 'sale' else company.account_purchase_tax_id
                 if default not in tax:

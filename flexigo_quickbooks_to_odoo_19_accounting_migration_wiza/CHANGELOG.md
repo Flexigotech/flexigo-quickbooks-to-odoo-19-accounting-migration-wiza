@@ -1,5 +1,11 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 18.0.1.1.6 (unreleased)
+- A US company with the chart of accounts Odoo gives it loads again: in Odoo 19 and 20 that is the chart us
+  (l10n_us_account, installed with Accounting), which 1.1.5 took for another country's and stopped the load.
+- A tax that includes the price is never taken for a QuickBooks rate (its rates are on the amount without tax):
+  a new tax is made instead.
+
 ## 18.0.1.1.5 (unreleased)
 - A QuickBooks Online company of another edition, localization or home currency than the company of the project now
   stops the load before anything is loaded (the run fails and says why; load again once the company is the right
