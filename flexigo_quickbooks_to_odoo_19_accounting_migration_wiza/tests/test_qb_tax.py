@@ -10,6 +10,7 @@ TaxRate, TaxCode, Item; IntuitNamesTypes.xsd TaxAgency, Customer) and the UK sam
 quickbooks-online/docs/workflows/calculate-sales-tax/automated-sales-tax-for-non-us-locales (TaxCode «20.0% S» of the
 rate «SS-20.0»). No sandbox of Intuit was reachable: the shapes are the official ones, not seen in a real company."""
 from odoo import Command
+from odoo.release import version_info
 from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
 
@@ -313,3 +314,39 @@ class TestQbTax(RelayStandIn, TransactionCase):
                                                              ('account_code', 'like', 'Old agency/')])
         self.assertEqual([(line.account_code, line.source_amount, line.target_amount) for line in lines],
                          [('Old agency/sale+purchase', -30.0, 0.0)])
+
+    def test_10_a_us_company_with_the_chart_odoo_gives_it_loads(self):
+        """R-k of equipo-marc (C1, 1.1.6): Odoo 19 and 20 give a US company the chart «us» (l10n_us_account, installed
+        with account), 17 and 18 generic_coa: either is the chart of the US edition and the load goes on."""
+        us = self.env.ref('base.us')
+        # the fiscal country follows the country only while it is empty: both, as in a company made in the US
+        self.company.write({'country_id': us.id, 'account_fiscal_country_id': us.id})
+        self.company.chart_template = self.env['account.chart.template']._guess_chart_template(us)
+        self.assertEqual(self.company.chart_template, 'us' if version_info[0] >= 19 else 'generic_coa')
+        self.intuit['CompanyInfo'][0]['Country'] = 'US'
+        load = self._load()
+        self.assertNotIn('install the localization', load.error_messages or '')
+        self.assertTrue(self._loaded('customer', '1') and self._loaded('item', '11'))
+
+    def test_11_a_price_included_tax_is_never_taken_for_a_rate(self):
+        """R-k of equipo-marc (m1, 1.1.6): QuickBooks rates are on the amount without tax. A second 20 % rate, once the
+        default 20 % tax is taken by the first one, does not become the only other 20 % tax left when that one is
+        included in the price: a new tax is made."""
+        Tax = self.env['account.tax'].with_company(self.company)
+        vals = {'name': '20% INC', 'amount': 20.0, 'amount_type': 'percent', 'type_tax_use': 'sale',
+                'company_id': self.company.id, 'country_id': self.env.ref('base.uk').id}
+        if 'price_include_override' in Tax._fields:
+            vals['price_include_override'] = 'tax_included'
+        else:
+            vals['price_include'] = True
+        included = Tax.create(vals)
+        self.intuit['TaxRate'].append({'Id': '40', 'Name': 'Old 20', 'RateValue': 20, 'AgencyRef': _ref('1'),
+                                       'SpecialTaxType': 'NONE', 'Active': True})
+        self.intuit['TaxCode'].append({'Id': '40', 'Name': 'Old 20', 'Taxable': True, 'TaxGroup': True, 'Active': True,
+                                       'SalesTaxRateList': _rates('40')})
+        self._load()
+        self.assertEqual(self._loaded('taxcode', '3/sale'), self.standard)
+        second = self._loaded('taxcode', '40/sale')
+        self.assertTrue(second)
+        self.assertNotEqual(second, included)
+        self.assertEqual((second.amount, second.price_include), (20.0, False))
