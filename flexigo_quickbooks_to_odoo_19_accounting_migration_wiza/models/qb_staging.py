@@ -7,8 +7,18 @@ class MigrationStagingRecord(models.Model):
 
     # BW step 4b-2c: the credit notes QuickBooks keeps apart from invoices and bills (Finance.xsd), open items of the
     # opening entry; the base does not know them. A required selection needs a policy for the values it adds.
-    object_type = fields.Selection(selection_add=[('creditmemo', 'CreditMemo'), ('vendorcredit', 'VendorCredit')],
-                                   ondelete={'creditmemo': 'cascade', 'vendorcredit': 'cascade'})
+    object_type = fields.Selection(selection_add=[('creditmemo', 'CreditMemo'), ('vendorcredit', 'VendorCredit'),
+                                                  ('preferences', 'Preferences'), ('taxagency', 'TaxAgency'),
+                                                  ('taxrate', 'TaxRate')],
+                                   ondelete={'creditmemo': 'cascade', 'vendorcredit': 'cascade',
+                                             'preferences': 'cascade', 'taxagency': 'cascade', 'taxrate': 'cascade'})
+
+
+class MigrationReconciliation(models.Model):
+    _inherit = 'migration.reconciliation'
+
+    # Cola 1112: the tax balances of each agency of QuickBooks against what the taxes of Odoo post to
+    reconciliation_type = fields.Selection(selection_add=[('tax', 'Tax')], ondelete={'tax': 'cascade'})
 
 
 class QbStaging(models.Model):

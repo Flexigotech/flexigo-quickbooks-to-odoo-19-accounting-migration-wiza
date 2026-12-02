@@ -10,6 +10,7 @@ TaxRate, TaxCode, Item; IntuitNamesTypes.xsd TaxAgency, Customer) and the UK sam
 quickbooks-online/docs/workflows/calculate-sales-tax/automated-sales-tax-for-non-us-locales (TaxCode «20.0% S» of the
 rate «SS-20.0»). No sandbox of Intuit was reachable: the shapes are the official ones, not seen in a real company."""
 from odoo import Command
+from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
 
 from . import test_qb_load
@@ -206,3 +207,13 @@ class TestQbTax(RelayStandIn, TransactionCase):
         self.company.chart_template = 'generic_coa'
         load = self._load()
         self.assertIn('install the localization l10n_uk', load.error_messages)
+
+    def test_05_a_report_in_another_currency_is_said_in_words(self):
+        """In Odoo 17 and 18 the first argument of _() is named «source»: a placeholder with that name made a TypeError
+        («got multiple values for argument 'source'») of the message (odoo/tools/translate.py, 17: GettextAlias.__call__,
+        18: get_text_alias; 19 and 20 take it positional-only)."""
+        report = {'Header': {'Currency': 'CAD', 'EndPeriod': CUTOFF}, 'Columns': {'Column': []}}
+        with self.assertRaisesRegex(UserError, 'Trial Balance of QuickBooks is in CAD and QB UK Co works in GBP'):
+            self.connection._qb_trial_balance(self.project, report)
+        with self.assertRaisesRegex(UserError, 'Inventory Valuation Summary of QuickBooks is in CAD and QB UK Co works in GBP'):
+            self.connection._qb_inventory(self.project, report)
