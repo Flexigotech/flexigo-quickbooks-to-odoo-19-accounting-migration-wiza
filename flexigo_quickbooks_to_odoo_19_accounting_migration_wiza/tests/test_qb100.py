@@ -246,7 +246,8 @@ class TestQbRetry(IntuitPages, RelayStandIn, TransactionCase):
         self.assertIn('HTTP 503', self.run.error_messages)
         self.assertEqual(self.run.pending_objects[0], 'customer')
         staged = self.env['migration.staging.record'].search([('project_id', '=', self.project.id)])
-        self.assertEqual(sorted(set(staged.mapped('object_type'))), ['account', 'class', 'location', 'taxcode', 'term'])
+        self.assertEqual(sorted(set(staged.mapped('object_type'))), [
+            'account', 'class', 'companyinfo', 'location', 'preferences', 'taxagency', 'taxcode', 'taxrate', 'term'])
         self.run.action_extract()
         self.assertEqual(self._cron(), 'done', self.run.error_messages)
         self.assertEqual(self.calls.count(('Account', 1)), 1)   # what was staged is not asked again
