@@ -197,16 +197,41 @@ class TestQbTax(RelayStandIn, TransactionCase):
                                  'HM Revenue & Customs/purchase': (50.0, 50.0),
                                  'Old agency/sale': (-30.0, 0.0)})
 
-    def test_04_another_edition_currency_or_localization_is_said_before_loading(self):
+    def _load_stopped(self):
+        """Extract, then a load that must stop: the load run, failed, and nothing it made."""
+        self._engine('extract')
+        Tax = self.env['account.tax'].with_context(active_test=False)
+        before = Tax.search_count([('company_id', '=', self.company.id)])
+        run = self.env['migration.run'].create({'project_id': self.project.id, 'run_type': 'load',
+                                                'source_ref': 'qb.connection,%d' % self.connection.id})
+        run.action_load()
+        for _i in range(40):
+            if run.state in ('done', 'failed'):
+                break
+            self.env['migration.run']._cron_process()
+        self.assertEqual(run.state, 'failed', run.error_messages)
+        self.assertEqual(Tax.search_count([('company_id', '=', self.company.id)]), before)
+        self.assertEqual(self.env['migration.record.link'].search_count([('project_id', '=', self.project.id)]), 0)
+        return run
+
+    def test_04_another_edition_currency_or_localization_stops_the_load_before_anything_is_loaded(self):
+        """R-k of equipo-marc (I1): the engine only logs the error of each record and goes on, so the check has to stop
+        the run itself: no tax, customer or item of another country's edition is loaded."""
         self.intuit['CompanyInfo'][0]['Country'] = 'CA'
-        self.intuit['Preferences'][0]['CurrencyPrefs']['HomeCurrency'] = _ref('CAD')
-        load = self._load()
-        self.assertIn('companyinfo 1: The QuickBooks Online company is of the CA edition', load.error_messages)
-        self.assertIn('preferences 1: The home currency of QuickBooks Online is CAD', load.error_messages)
+        run = self._load_stopped()
+        self.assertIn('The QuickBooks Online company is of the CA edition', run.error_messages)
         self.intuit['CompanyInfo'][0]['Country'] = 'United Kingdom'
+        self.intuit['Preferences'][0]['CurrencyPrefs']['HomeCurrency'] = _ref('CAD')
+        run = self._load_stopped()
+        self.assertIn('The home currency of QuickBooks Online is CAD', run.error_messages)
+        self.intuit['Preferences'][0]['CurrencyPrefs']['HomeCurrency'] = _ref('GBP')
         self.company.chart_template = 'generic_coa'
-        load = self._load()
-        self.assertIn('install the localization l10n_uk', load.error_messages)
+        run = self._load_stopped()
+        self.assertIn('install the localization l10n_uk', run.error_messages)
+        # once the company is the right one, the same project loads
+        self.company.chart_template = False
+        self._load()
+        self.assertTrue(self._loaded('customer', '1') and self._loaded('item', '11'))
 
     def test_05_a_report_in_another_currency_is_said_in_words(self):
         """In Odoo 17 and 18 the first argument of _() is named «source»: a placeholder with that name made a TypeError
@@ -217,3 +242,74 @@ class TestQbTax(RelayStandIn, TransactionCase):
             self.connection._qb_trial_balance(self.project, report)
         with self.assertRaisesRegex(UserError, 'Inventory Valuation Summary of QuickBooks is in CAD and QB UK Co works in GBP'):
             self.connection._qb_inventory(self.project, report)
+
+    def test_06_rates_of_the_same_percentage_in_a_code_are_one_tax_each(self):
+        """R-k of equipo-marc (C1): a group adds up its taxes, so two rates of one code never share one: India's GST 18
+        (CGST 9 + SGST 9, two agencies, no 9 % tax in the localization) and a 20 % rate next to the localization's 20 %
+        one."""
+        self.intuit['TaxAgency'].append({'Id': '3', 'DisplayName': 'State', 'TaxTrackedOnSales': True,
+                                         'TaxTrackedOnSalesAccountRef': _ref('72')})
+        self.intuit['TaxRate'] += [
+            {'Id': '20', 'Name': 'CGST 9', 'RateValue': 9, 'AgencyRef': _ref('1'), 'SpecialTaxType': 'NONE', 'Active': True},
+            {'Id': '21', 'Name': 'SGST 9', 'RateValue': 9, 'AgencyRef': _ref('3'), 'SpecialTaxType': 'NONE', 'Active': True},
+            {'Id': '22', 'Name': 'County 20', 'RateValue': 20, 'AgencyRef': _ref('3'), 'SpecialTaxType': 'NONE',
+             'Active': True}]
+        self.intuit['TaxCode'] += [
+            {'Id': '20', 'Name': 'GST 18', 'Taxable': True, 'TaxGroup': True, 'Active': True,
+             'SalesTaxRateList': _rates('20', '21')},
+            {'Id': '21', 'Name': 'Standard and county', 'Taxable': True, 'TaxGroup': True, 'Active': True,
+             'SalesTaxRateList': _rates('4', '22')}]
+        self._load()
+        gst = self._loaded('taxcode', '20/sale')
+        self.assertEqual((gst.amount_type, len(gst.children_tax_ids)), ('group', 2))
+        self.assertEqual(sum(gst.children_tax_ids.mapped('amount')), 18.0)
+        accounts = {tax.name: tax.invoice_repartition_line_ids.filtered(lambda l: l.repartition_type == 'tax').account_id
+                    for tax in gst.children_tax_ids}
+        self.assertEqual(accounts, {'QuickBooks CGST 9': self.accounts['QB2200'],
+                                    'QuickBooks SGST 9': self.accounts['QB2300']})
+        both = self._loaded('taxcode', '21/sale')
+        self.assertEqual(len(both.children_tax_ids), 2)
+        self.assertIn(self.standard, both.children_tax_ids)
+        self.assertEqual(sum(both.children_tax_ids.mapped('amount')), 40.0)
+
+    def test_07_the_tax_of_the_localization_is_never_a_guess(self):
+        """R-k of equipo-marc (I2): with several taxes of the localization of that use and percentage (Canada's 7 % PST of
+        British Columbia and of Manitoba), the company's default one is taken, else none: the load says which ones and
+        asks to map the code."""
+        Tax = self.env['account.tax'].with_company(self.company)
+        vals = {'amount_type': 'percent', 'type_tax_use': 'sale', 'company_id': self.company.id,
+                'country_id': self.env.ref('base.uk').id}
+        Tax.create(dict(vals, name='20% EC SS', amount=20.0, sequence=0))   # before the default one
+        Tax.create(dict(vals, name='7% PST BC', amount=7.0))
+        Tax.create(dict(vals, name='7% PST MB', amount=7.0))
+        self.intuit['TaxRate'].append({'Id': '30', 'Name': 'PST MB', 'RateValue': 7, 'AgencyRef': _ref('1'),
+                                       'SpecialTaxType': 'NONE', 'Active': True})
+        self.intuit['TaxCode'].append({'Id': '30', 'Name': 'PST MB', 'Taxable': True, 'TaxGroup': True, 'Active': True,
+                                       'SalesTaxRateList': _rates('30')})
+        load = self._load()
+        self.assertEqual(self._loaded('taxcode', '3/sale'), self.standard)   # the company's default sales tax
+        self.assertFalse(self._loaded('taxcode', '30/sale'))
+        self.assertIn('taxcode 30: The tax code PST MB', load.error_messages)
+        self.assertIn('7% PST BC, 7% PST MB', load.error_messages)
+
+    def test_08_a_compound_rate_is_mapped_by_hand(self):
+        """R-k of equipo-marc (m1): a rate on the amount plus the tax (TaxTypeApplicable TaxOnAmountPlusTax or TaxOnTax,
+        Finance.xsd) is no plain tax of a group: the load says so and asks to map the code."""
+        rates = _rates('4', '6')
+        rates['TaxRateDetail'][1].update(TaxTypeApplicable='TaxOnAmountPlusTax', TaxOrder=1)
+        self.intuit['TaxCode'].append({'Id': '31', 'Name': 'Compound', 'Taxable': True, 'TaxGroup': True,
+                                       'Active': True, 'SalesTaxRateList': rates})
+        load = self._load()
+        self.assertFalse(self._loaded('taxcode', '31/sale'))
+        self.assertIn('taxcode 31: The tax code Compound is a compound tax', load.error_messages)
+
+    def test_09_an_agency_on_one_account_for_both_sides_is_reconciled_once(self):
+        """R-k of equipo-marc (m3): an agency that tracks its sales and its purchases on the same account is one line of
+        the tie-out, not the same balance compared twice."""
+        self.intuit['TaxAgency'][1].update(TaxTrackedOnPurchases=True, TaxOnPurchasesAccountRef=_ref('72'))
+        self._load()
+        lines = self.env['migration.reconciliation'].search([('project_id', '=', self.project.id),
+                                                             ('reconciliation_type', '=', 'tax'),
+                                                             ('account_code', 'like', 'Old agency/')])
+        self.assertEqual([(line.account_code, line.source_amount, line.target_amount) for line in lines],
+                         [('Old agency/sale+purchase', -30.0, 0.0)])
