@@ -14,13 +14,18 @@ does not keep QuickBooks and Odoo in step after the move, and it does not bring 
 
 From **QuickBooks Online** (Intuit's Accounting API) it brings:
 
-- accounts, payment terms, classes, departments, customers, vendors and items (tax codes are read into the staging
-  but never created as taxes);
+- the company (its country, the edition of QuickBooks Online, and its home currency), checked against the company and
+  the localization of Odoo (l10n_us, l10n_ca, l10n_uk, l10n_au, l10n_fr, l10n_in) before anything is loaded;
+- accounts, payment terms, classes, departments, customers, vendors and items;
+- tax codes with their tax rates and tax agencies, as the taxes of the localization of the company with the same use
+  and percentage, or new ones that post to the account of their agency (several rates make a group), given to the
+  items; a customer whose default tax code is another sales tax gets the fiscal position of the localization that
+  maps it, if there is one;
 - the Trial Balance at the day of the extraction, which becomes one posted opening entry, with one line per open
   invoice, bill, credit memo and vendor credit on the receivable and payable accounts;
 - the stock of the Inventory Valuation Summary at the same date, into the main warehouse;
-- a reconciliation of Odoo against QuickBooks, account by account, receivables and payables by open item, and stock
-  item by item.
+- a reconciliation of Odoo against QuickBooks, account by account, receivables and payables by open item, stock
+  item by item, and the tax balance of each tax agency (sales and purchases).
 
 From **QuickBooks Desktop** it reads the IIF export of the lists (in QuickBooks Desktop: File > Utilities > Export >
 Lists to IIF Files): accounts, classes, customers and vendors (name, email and phone) and items. The opening entry,
@@ -84,7 +89,9 @@ Migrating
    inactive in QuickBooks. Loading again updates the same records, never creates again what you deleted, and posts
    the opening entry and the stock only once. What cannot be loaded (an unmapped account, class or department, a
    date-driven payment term) is listed in the run instead of being guessed; when it is inactive in QuickBooks it
-   stays out quietly, unless the Trial Balance needs the account. A tax code is never created as a tax.
+   stays out quietly, unless the Trial Balance needs the account. A tax code whose rates are a reverse charge or a
+   foreign tax is listed too: map it to a tax in the mapping set (Tax Code). A tax code with no rates (TAX and NON of
+   the automated sales tax of the US edition) is only mapped.
 5. **Reconcile**: the reconciliation of the project shows QuickBooks against Odoo; a difference of more than 0.01
    blocks the Reconciled status. Members of QuickBooks Migration / Reviewer sign off each line with Sign Off. If a
    signed figure changes afterwards (someone edits the amounts, the tolerance or the account of the line, or a new

@@ -1,5 +1,23 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 20.0.1.1.4 (unreleased)
+- Every edition of QuickBooks Online (US, Canada, UK, Australia, France, India…). Extract reads the company
+  (CompanyInfo: its country; Preferences: its home currency), the tax agencies (TaxAgency) and the tax rates
+  (TaxRate) with the tax codes. Load says first when the edition is of another country than the company of the
+  project, when the company does not have the chart of accounts of that country's localization (l10n_us, l10n_ca,
+  l10n_uk, l10n_au, l10n_fr, l10n_in), or when the home currency is another one.
+- A tax code of QuickBooks becomes the taxes of Odoo of its sales and purchase rates: a tax of the localization with
+  the same use and percentage when the company has one, else a new tax «QuickBooks <rate>» that posts to the
+  account its agency tracks that tax on; several rates make a group. A tax code mapped by the user in the mapping
+  set (Tax Code) keeps that tax. Reverse charge and foreign tax rates are not guessed: the load says to map them.
+  Tax codes with no rates (TAX and NON of the automated sales tax of the US edition) are only mapped, as before.
+- Items get the taxes of their sales and purchase tax codes; a customer whose default tax code is another sales tax
+  than the company's default gets the fiscal position of the localization that maps one to the other, if there is one.
+- The reconciliation has a Tax line per agency and side (sales, purchases): QuickBooks' balance of the account the
+  agency tracks the tax on, against Odoo's balance at the cut-off of the accounts its taxes post to.
+- Odoo 17 and 18: a Trial Balance or an Inventory Valuation Summary in another currency than the company's said
+  «got multiple values for argument 'source'» instead of the message; it now says which currency it is in.
+
 ## 20.0.1.1.3 (unreleased)
 - Inactive accounts, customers, vendors, items, payment terms, classes and departments of QuickBooks Online are
   extracted too (QuickBooks only gives the inactive ones when asked) and loaded archived. Before, an inactive account

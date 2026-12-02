@@ -30,8 +30,18 @@ QBO_HOSTS = {False: 'https://quickbooks.api.intuit.com', True: 'https://sandbox-
 # results for "active" entities» (…/learn/explore-the-quickbooks-online-api, «Doing soft deletes»): the lists ask for
 # both, and what is inactive is loaded archived. A tax code is only mapped (never loaded): the inactive ones are not asked.
 ACTIVE_TOO = 'Active IN (true, false)'
+# Cola 1112, every edition: the company (CompanyInfo.Country, Preferences: TaxPrefs, CurrencyPrefs) is checked against
+# the company and the localization of Odoo before anything is loaded; the tax agencies (TaxAgency, a Vendor with the
+# accounts its tax is tracked on) and the tax rates (TaxRate: RateValue, AgencyRef, SpecialTaxType) are read for the tax
+# codes (TaxCode: SalesTaxRateList, PurchaseTaxRateList), which become taxes of Odoo. Intuit's schema:
+# github.com/intuit/QuickBooks-V3-Java-SDK, ipp-v3-java-data/src/main/xsd (Finance.xsd: CompanyInfo, Preferences,
+# TaxRate, TaxCode; IntuitNamesTypes.xsd: TaxAgency); …/workflows/calculate-sales-tax/automated-sales-tax-for-non-us-locales.
 QBO_ENTITIES = {
+    'companyinfo': ('CompanyInfo', '', 'CompanyName', 'Country'),
+    'preferences': ('Preferences', '', None, None),
     'account': ('Account', ACTIVE_TOO, 'FullyQualifiedName', 'AcctNum'),
+    'taxagency': ('TaxAgency', '', 'DisplayName', None),
+    'taxrate': ('TaxRate', '', 'Name', None),
     'taxcode': ('TaxCode', '', 'Name', None),
     'term': ('Term', ACTIVE_TOO, 'Name', None),
     'class': ('Class', ACTIVE_TOO, 'FullyQualifiedName', None),
@@ -99,6 +109,17 @@ QBO_OPEN_ITEMS = {
 }
 QBO_AGING = {'asset_receivable': 'ar_aging', 'liability_payable': 'ap_aging'}
 RECONCILIATION_TOLERANCE = 0.01
+# CompanyInfo.Country of each edition → the country of Odoo and the charts of accounts of its localization
+# (@template of l10n_us → generic_coa, l10n_ca, l10n_uk, l10n_au, l10n_fr / l10n_fr_account, l10n_in; Odoo 17-20).
+# Intuit writes the country as a code ("US" in its CompanyInfo samples); its name or the older UK/USA are read too.
+QBO_COUNTRIES = {'USA': 'US', 'UNITED STATES': 'US', 'CANADA': 'CA', 'UK': 'GB', 'UNITED KINGDOM': 'GB',
+                 'AUSTRALIA': 'AU', 'FRANCE': 'FR', 'INDIA': 'IN'}
+QBO_CHARTS = {'US': ('generic_coa',), 'CA': ('ca_2023',), 'GB': ('uk',), 'AU': ('au',),
+              'FR': ('fr', 'fr_asso', 'fr_comp'), 'IN': ('in',)}
+QBO_LOCALIZATIONS = {'US': 'l10n_us', 'CA': 'l10n_ca', 'GB': 'l10n_uk', 'AU': 'l10n_au', 'FR': 'l10n_fr', 'IN': 'l10n_in'}
+# the side of a tax code and the account of its agency the tax is tracked on (IntuitNamesTypes.xsd, TaxAgency)
+QBO_TAX_SIDES = {'sale': ('SalesTaxRateList', 'TaxTrackedOnSales', 'TaxTrackedOnSalesAccountRef'),
+                 'purchase': ('PurchaseTaxRateList', 'TaxTrackedOnPurchases', 'TaxOnPurchasesAccountRef')}
 
 
 def _report_rows(report):
@@ -457,7 +478,8 @@ class QbConnection(models.Model):
         name = payload.get(name_field) or payload.get('Name')
         if isinstance(name, dict):   # the CustomerRef or VendorRef of an invoice or a bill
             name = name.get('name')
-        return {'source_id': payload['Id'], 'source_realm': self.realm_id, 'normalized_name': name or False,
+        # CompanyInfo and Preferences are one per company (Id 1)
+        return {'source_id': payload.get('Id') or _entity, 'source_realm': self.realm_id, 'normalized_name': name or False,
                 'normalized_code': code_field and payload.get(code_field) or False,
                 'normalized_active': payload.get('Active') is not False}
 
@@ -469,16 +491,19 @@ class QbConnection(models.Model):
         stock at the cut-off. A UserError tells the user what to map."""
         if staging.object_type == TRIAL_BALANCE and staging.source_id == INVENTORY_REPORT:
             return self._qb_load_stock(staging, staging.raw_payload or {})
-        loader = {'account': self._qb_load_account, 'term': self._qb_load_term, 'class': self._qb_load_dimension,
+        loader = {'companyinfo': self._qb_check_edition, 'preferences': self._qb_check_preferences,
+                  'taxcode': self._qb_load_tax_code,
+                  'account': self._qb_load_account, 'term': self._qb_load_term, 'class': self._qb_load_dimension,
                   'location': self._qb_load_dimension, 'customer': self._qb_load_partner,
                   'vendor': self._qb_load_partner, 'item': self._qb_load_item,
                   TRIAL_BALANCE: self._qb_load_opening}.get(staging.object_type)
         return loader(staging, staging.raw_payload or {}) if loader else None
 
-    def _qb_existing(self, staging, record):
+    def _qb_existing(self, staging, record, source_id=None):
         """The source record is this record of Odoo: linked to it (the engine then updates nothing, and an item or the
-        opening of step 4b-2b finds it), with no values."""
-        key = {'project_id': staging.project_id.id, 'object_type': staging.object_type, 'source_id': staging.source_id}
+        opening of step 4b-2b finds it), with no values. source_id links a side of it (a tax code's sale or purchase)."""
+        key = {'project_id': staging.project_id.id, 'object_type': staging.object_type,
+               'source_id': source_id or staging.source_id}
         Link = self.env['migration.record.link']
         link = Link.search([(name, '=', value) for name, value in key.items()], limit=1)
         if not link:
@@ -592,7 +617,9 @@ class QbConnection(models.Model):
         state = country and address.get('CountrySubDivisionCode') and self.env['res.country.state'].search([
             ('country_id', '=', country.id), ('code', '=ilike', address['CountrySubDivisionCode'])], limit=1)
         tax_id = row.get('PrimaryTaxIdentifier' if customer else 'TaxIdentifier')
+        position = customer and self._qb_fiscal_position(staging.project_id, (row.get('DefaultTaxCodeRef') or {}))
         return 'res.partner', {
+            **({'property_account_position_id': position.id} if position else {}),
             'name': staging.normalized_name, 'company_id': staging.project_id.company_id.id,
             'active': staging.normalized_active, 'customer_rank' if customer else 'supplier_rank': 1,
             'email': (row.get('PrimaryEmailAddr') or {}).get('Address') or False,
@@ -622,7 +649,184 @@ class QbConnection(models.Model):
             account = self._qb_linked(staging.project_id, 'account', (row.get(ref) or {}).get('value'))
             if account:
                 vals[field] = account.id
+        # Cola 1112: the tax codes of the item (Finance.xsd, Item) as its taxes, when they became taxes of Odoo
+        for field, ref, side in (('taxes_id', 'SalesTaxCodeRef', 'sale'),
+                                 ('supplier_taxes_id', 'PurchaseTaxCodeRef', 'purchase')):
+            tax = self._qb_code_tax(staging.project_id, (row.get(ref) or {}).get('value'), side)
+            if tax:
+                vals[field] = [Command.set(tax.ids)]
         return 'product.template', vals
+
+    def _qb_staged(self, project, object_type, source_id):
+        """The payload of a staged QuickBooks record, or {}."""
+        staging = source_id and self.env['migration.staging.record'].search([
+            ('project_id', '=', project.id), ('object_type', '=', object_type), ('source_id', '=', str(source_id))],
+            limit=1)
+        return staging and staging.raw_payload or {}
+
+    def _qb_check_edition(self, staging, row):
+        """Cola 1112: the edition of QuickBooks Online is its country (CompanyInfo.Country). The company of the project
+        must be of that country and have the chart of its localization, or the taxes proposed would be another
+        country's: what does not match is said before the taxes are loaded. Nothing is loaded from it."""
+        company = staging.project_id.company_id
+        country = (row.get('Country') or '').strip().upper()
+        country = QBO_COUNTRIES.get(country, country)
+        fiscal = company.account_fiscal_country_id.code
+        chart = company.chart_template
+        if country and fiscal and fiscal != country:
+            raise UserError(_('The QuickBooks Online company is of the %(edition)s edition and %(company)s of '
+                              '%(country)s in Odoo: migrate it into a company of %(edition)s.', edition=country,
+                              company=company.name, country=fiscal))
+        if chart and country in QBO_CHARTS and chart not in QBO_CHARTS[country]:
+            raise UserError(_('The QuickBooks Online company is of the %(edition)s edition and %(company)s has the chart '
+                              'of accounts %(chart)s: install the localization %(module)s and its chart before loading '
+                              'the taxes.', edition=country, company=company.name, chart=chart,
+                              module=QBO_LOCALIZATIONS[country]))
+        return None
+
+    def _qb_check_preferences(self, staging, row):
+        """Cola 1112: the home currency of QuickBooks (Preferences.CurrencyPrefs.HomeCurrency) is the company's, as the
+        Trial Balance will need; said here, before anything is loaded."""
+        company = staging.project_id.company_id
+        home = ((row.get('CurrencyPrefs') or {}).get('HomeCurrency') or {}).get('value')
+        if home and home != company.currency_id.name:
+            raise UserError(_('The home currency of QuickBooks Online is %(qb_currency)s and %(company)s works in '
+                              '%(target)s.', qb_currency=home, company=company.name, target=company.currency_id.name))
+        return None
+
+    def _qb_code_tax(self, project, code_id, side):
+        """The tax of Odoo a QuickBooks tax code became on that side (sale, purchase), or nothing."""
+        return code_id and self._qb_linked(project, 'taxcode', '%s/%s' % (code_id, side))
+
+    def _qb_load_tax_code(self, staging, row):
+        """Cola 1112: a tax code is the taxes of Odoo of its sales and purchase rate lists. The mapping set of the
+        project wins (a Tax Code value whose source is its Id or name and whose target is a tax); else each rate is
+        the tax of the company's localization with the same use and percentage, or a new one that posts to the
+        account of its agency; several rates are a group. A code with no rates (the TAX and NON of the automated
+        sales tax of the US edition) is only mapped, as before."""
+        project = staging.project_id
+        company = project.company_id
+        Tax = self.env['account.tax'].with_company(company)
+        mapped = self.env['migration.mapping.value'].search([
+            ('mapping_set_id', '=', project.mapping_set_id.id), ('category', '=', 'tax_code'),
+            ('target_model', '=', 'account.tax'), ('source_value', 'in', [row.get('Id'), row.get('Name')])], limit=1)
+        target = mapped.target_record_id and Tax.search([*Tax._check_company_domain(company),
+                                                         ('id', '=', mapped.target_record_id)])
+        if mapped.target_record_id and not target:
+            raise UserError(_('The mapping points to a tax that is not of %s.', company.name))
+        taxes = {}
+        for side, (rates, _tracked, _account) in QBO_TAX_SIDES.items():
+            details = (row.get(rates) or {}).get('TaxRateDetail') or []
+            if target and target.type_tax_use in (side, 'none'):
+                taxes[side] = target
+            elif details and not target:
+                taxes[side] = self._qb_rates_tax(project, side, row, details)
+        if not taxes:
+            return None
+        for side, tax in taxes.items():
+            self._qb_existing(staging, tax, '%s/%s' % (staging.source_id, side))
+        return self._qb_existing(staging, next(iter(taxes.values())))
+
+    def _qb_rates_tax(self, project, side, code, details):
+        """The tax of one side of a tax code: its only rate, or the group of its rates (the same group if Odoo has
+        it). A rate QuickBooks does not give, or one of a kind a plain tax is not (reverse charge, foreign tax), is
+        said: map the code by hand."""
+        company = project.company_id
+        Tax = self.env['account.tax'].with_company(company)
+        children = Tax
+        for detail in details:
+            rate_id = (detail.get('TaxRateRef') or {}).get('value')
+            rate = self._qb_staged(project, 'taxrate', rate_id)
+            if rate.get('RateValue') is None or rate.get('SpecialTaxType') in ('REVERSE_CHARGE', 'FOREIGN_TAX'):
+                raise UserError(_('The tax code %(code)s has a rate with no percentage, or a reverse charge or foreign '
+                                  'tax: map it to a tax of Odoo in the mapping set of the project.',
+                                  code=code.get('Name')))
+            children |= self._qb_rate_tax(project, side, rate_id, rate)
+        if len(children) == 1:
+            return children
+        group = Tax.search([*Tax._check_company_domain(company), ('amount_type', '=', 'group'),
+                            ('type_tax_use', '=', side)]).filtered(lambda tax: tax.children_tax_ids == children)
+        return group[:1] or Tax.create({
+            'name': _('QuickBooks %s', code.get('Name')), 'amount_type': 'group', 'type_tax_use': side,
+            'company_id': company.id, 'children_tax_ids': [Command.set(children.ids)],
+            'country_id': company.account_fiscal_country_id.id, 'tax_group_id': self._qb_tax_group(company).id})
+
+    def _qb_rate_tax(self, project, side, rate_id, rate):
+        """One rate on one side: the tax it already became, else the first tax of the company's localization with that
+        use and percentage, else a new tax that posts to the account its agency tracks that side on (when loaded)."""
+        company = project.company_id
+        Tax = self.env['account.tax'].with_company(company)
+        key = '%s/%s' % (rate_id, side)
+        tax = self._qb_linked(project, 'taxrate', key)
+        if not tax:
+            amount = float(rate['RateValue'])
+            tax = Tax.search([*Tax._check_company_domain(company), ('type_tax_use', '=', side),
+                              ('amount_type', '=', 'percent'), ('amount', '=', amount),
+                              ('country_id', '=', company.account_fiscal_country_id.id)], order='sequence, id', limit=1)
+            if not tax:
+                agency = self._qb_staged(project, 'taxagency', (rate.get('AgencyRef') or {}).get('value'))
+                account = self._qb_linked(project, 'account', (agency.get(QBO_TAX_SIDES[side][2]) or {}).get('value'))
+                tax = Tax.create({'name': _('QuickBooks %s', rate.get('Name') or rate_id), 'amount': amount,
+                                  'amount_type': 'percent', 'type_tax_use': side, 'company_id': company.id,
+                                  'country_id': company.account_fiscal_country_id.id,
+                                  'tax_group_id': self._qb_tax_group(company).id})
+                if account:
+                    (tax.invoice_repartition_line_ids | tax.refund_repartition_line_ids).filtered(
+                        lambda line: line.repartition_type == 'tax').account_id = account
+            self.env['migration.record.link'].create({'project_id': project.id, 'object_type': 'taxrate',
+                                                      'source_id': key, 'res_model': tax._name, 'res_id': tax.id})
+        return tax
+
+    def _qb_tax_group(self, company):
+        """The tax group Odoo would give a new tax of the company (its country's, else one with no country), or a new
+        «QuickBooks» one: with none, Odoo leaves the tax without a group and the database refuses it."""
+        Group = self.env['account.tax.group'].with_company(company)
+        in_company = Group._check_company_domain(company)
+        country = company.account_fiscal_country_id
+        return (Group.search([*in_company, ('country_id', '=', country.id)], limit=1)
+                or Group.search([*in_company, ('country_id', '=', False)], limit=1)
+                or Group.create({'name': 'QuickBooks', 'company_id': company.id, 'country_id': country.id}))
+
+    def _qb_fiscal_position(self, project, code_ref):
+        """Cola 1112: a customer whose default tax code (DefaultTaxCodeRef) became another sales tax than the company's
+        default one gets the fiscal position of the localization that maps the one to the other, if Odoo has it."""
+        company = project.company_id
+        tax = self._qb_code_tax(project, code_ref.get('value'), 'sale')
+        default = company.account_sale_tax_id
+        if not tax or not default or tax == default:
+            return None
+        Position = self.env['account.fiscal.position'].with_company(company)
+        return Position.search(Position._check_company_domain(company)).filtered(
+            lambda position: position.map_tax(default) == tax)[:1]
+
+    def _qb_tax_tie_out(self, project, balances, cutoff):
+        """Cola 1112, the tax balances: for each agency and side it tracks, QuickBooks' balance of the account it
+        tracks that side on (Trial Balance) against Odoo's posted balance at the cut-off of the accounts the taxes of
+        its rates post to in Odoo. A difference means the tax returns of Odoo will not start from QuickBooks' liability."""
+        company = project.company_id
+        Line = self.env['account.move.line'].with_company(company)
+        agencies = self.env['migration.staging.record'].search([('project_id', '=', project.id),
+                                                                ('object_type', '=', 'taxagency')], order='id')
+        rates = self.env['migration.staging.record'].search([('project_id', '=', project.id),
+                                                             ('object_type', '=', 'taxrate')])
+        for agency in agencies:
+            row = agency.raw_payload or {}
+            for side, (_rates, tracked, account_ref) in QBO_TAX_SIDES.items():
+                source = self._qb_linked(project, 'account', (row.get(account_ref) or {}).get('value'))
+                if not row.get(tracked) and not source:
+                    continue
+                taxes = self.env['account.tax']
+                for rate in rates.filtered(
+                        lambda r: ((r.raw_payload or {}).get('AgencyRef') or {}).get('value') == agency.source_id):
+                    taxes |= self._qb_linked(project, 'taxrate', '%s/%s' % (rate.source_id, side)) or taxes
+                accounts = taxes.invoice_repartition_line_ids.filtered(
+                    lambda line: line.repartition_type == 'tax').account_id
+                target = sum(total for _account, total in Line._read_group(
+                    [('company_id', '=', company.id), ('parent_state', '=', 'posted'), ('date', '<=', cutoff),
+                     ('account_id', 'in', accounts.ids)], ['account_id'], ['balance:sum'])) if accounts else 0.0
+                self._qb_tie_out(project, 'tax', '%s/%s' % (agency.normalized_name or agency.source_id, side),
+                                 _('Tax of %(agency)s (%(side)s)', agency=agency.normalized_name, side=side),
+                                 balances.get(source.id, 0.0) if source else 0.0, target)
 
     def _qb_load_opening(self, staging, report):
         """BW plan §2.1: the Trial Balance at its end date becomes ONE posted opening entry, made once (its link), and
@@ -638,6 +842,7 @@ class QbConnection(models.Model):
         accounts = self.env['account.account'].with_company(project.company_id).browse(
             list(dict.fromkeys([*balances, *items])))
         self._qb_reconcile(project, balances, accounts, cutoff)
+        self._qb_tax_tie_out(project, balances, cutoff)
         return 'account.move', {}
 
     def _qb_trial_balance(self, project, report):
@@ -645,8 +850,8 @@ class QbConnection(models.Model):
         account) and its end date. The report is in the home currency, which must be the company's."""
         header, currency = report.get('Header') or {}, project.company_id.currency_id
         if header.get('Currency', currency.name) != currency.name:
-            raise UserError(_('The Trial Balance of QuickBooks is in %(source)s and %(company)s works in %(target)s.',
-                              source=header['Currency'], company=project.company_id.name, target=currency.name))
+            raise UserError(_('The Trial Balance of QuickBooks is in %(qb_currency)s and %(company)s works in %(target)s.',
+                              qb_currency=header['Currency'], company=project.company_id.name, target=currency.name))
         titles = [column.get('ColTitle') for column in (report.get('Columns') or {}).get('Column', [])]
         if not header.get('EndPeriod') or not {'Debit', 'Credit'} <= set(titles):
             raise UserError(_('The Trial Balance of QuickBooks has no end date or no Debit and Credit columns.'))
@@ -798,8 +1003,8 @@ class QbConnection(models.Model):
         company = project.company_id
         header = report.get('Header') or {}
         if header.get('Currency', company.currency_id.name) != company.currency_id.name:
-            raise UserError(_('The Inventory Valuation Summary of QuickBooks is in %(source)s and %(company)s works in '
-                              '%(target)s.', source=header['Currency'], company=company.name,
+            raise UserError(_('The Inventory Valuation Summary of QuickBooks is in %(qb_currency)s and %(company)s works in '
+                              '%(target)s.', qb_currency=header['Currency'], company=company.name,
                               target=company.currency_id.name))
         titles = [column.get('ColTitle') for column in (report.get('Columns') or {}).get('Column', [])]
         if not {'Qty', 'Asset Value'} <= set(titles):
