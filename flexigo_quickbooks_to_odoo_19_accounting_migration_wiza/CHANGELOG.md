@@ -1,5 +1,18 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 18.0.1.1.5 (unreleased)
+- A QuickBooks Online company of another edition, localization or home currency than the company of the project now
+  stops the load before anything is loaded (the run fails and says why; load again once the company is the right
+  one). Before, the check was only one more error line and taxes, customers and items were loaded anyway.
+- Two rates of the same percentage in one tax code (India's GST 18 = CGST 9 + SGST 9, a county and a city rate) are
+  two taxes of the group: before, the second rate took the tax of the first and the group charged half.
+- The tax of the localization is never guessed: a tax another rate already became is not taken again, and with
+  several taxes of the localization of that use and percentage (Canada's 7 % PST of British Columbia and of Manitoba,
+  Australia's 0 % GST-free and export) the company's default one is taken, else the load names them and asks to map
+  the code. A compound rate (on the amount plus another tax) is mapped by hand too.
+- An agency that tracks its sales and its purchases on the same account is one Tax line of the reconciliation;
+  the charts xi (Northern Ireland) and in_sch3 count as l10n_uk and l10n_in.
+
 ## 18.0.1.1.4 (unreleased)
 - Every edition of QuickBooks Online (US, Canada, UK, Australia, France, India…). Extract reads the company
   (CompanyInfo: its country; Preferences: its home currency), the tax agencies (TaxAgency) and the tax rates
