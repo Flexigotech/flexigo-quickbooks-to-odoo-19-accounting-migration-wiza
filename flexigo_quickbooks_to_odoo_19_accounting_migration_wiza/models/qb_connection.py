@@ -49,12 +49,17 @@ QBO_ENTITIES = {
     'customer': ('Customer', ACTIVE_TOO, 'DisplayName', None),
     'vendor': ('Vendor', ACTIVE_TOO, 'DisplayName', None),
     'item': ('Item', ACTIVE_TOO, 'FullyQualifiedName', 'Sku'),
+    # Cola 1116: the rates at the cut-off date (its WHERE is AsOfDate = today, as the Trial Balance); no Id: one a currency
+    'exchangerate': ('ExchangeRate', None, 'SourceCurrencyCode', 'AsOfDate'),
     'invoice': ('Invoice', "Balance > '0'", 'CustomerRef', 'DocNumber'),   # open ones only
     # every credit note: what is left of it cannot be asked for (RemainingCredit is not filterable, VendorCredit.Balance
     # only in QBW: Finance.xsd); the opening skips the ones at 0
     'creditmemo': ('CreditMemo', '', 'CustomerRef', 'DocNumber'),
     'bill': ('Bill', "Balance > '0'", 'VendorRef', 'DocNumber'),
     'vendorcredit': ('VendorCredit', '', 'VendorRef', 'DocNumber'),
+    # Cola 1116: every estimate and purchase order comes; the loader takes the open ones (QBO_ORDERS)
+    'estimate': ('Estimate', '', 'CustomerRef', 'DocNumber'),
+    'purchaseorder': ('PurchaseOrder', '', 'VendorRef', 'DocNumber'),
 }
 TRIAL_BALANCE = 'custom'
 # BW step 4b-2d: staged as 'custom' too, by its Header.ReportName (the reports of Intuit say it: QuickBooks-V3-DotNET-SDK,
@@ -106,6 +111,15 @@ QBO_OPEN_ITEMS = {
     'creditmemo': ('customer', 'CustomerRef', 'ARAccountRef', 'asset_receivable', -1, 'RemainingCredit', None),
     'bill': ('vendor', 'VendorRef', 'APAccountRef', 'liability_payable', -1, 'Balance', 'HomeBalance'),
     'vendorcredit': ('vendor', 'VendorRef', 'APAccountRef', 'liability_payable', 1, 'Balance', None),
+}
+# Cola 1116, what the customer still works on at the cut-off (Finance.xsd): an Estimate with TxnStatus Pending or Accepted
+# and no LinkedTxn to its Invoice is a quotation of Odoo (draft: confirming would make deliveries and reserve stock the
+# cut-off already counts); a PurchaseOrder with POStatus Open a purchase order, confirmed when nothing of it is billed
+# yet (no LinkedTxn: the vendor has it, Odoo waits for the goods) and a request for quotation when part is (so nothing is
+# billed twice). (model, partner type, its reference, tax side, the DetailType of an item line, the quantity field.)
+QBO_ORDERS = {
+    'estimate': ('sale.order', 'customer', 'CustomerRef', 'sale', 'SalesItemLineDetail', 'product_uom_qty'),
+    'purchaseorder': ('purchase.order', 'vendor', 'VendorRef', 'purchase', 'ItemBasedExpenseLineDetail', 'product_qty'),
 }
 QBO_AGING = {'asset_receivable': 'ar_aging', 'liability_payable': 'ap_aging'}
 RECONCILIATION_TOLERANCE = 0.01
@@ -446,6 +460,8 @@ class QbConnection(models.Model):
             return [self._qbo_get('reports/TrialBalance', {'end_date': day}),
                     self._qbo_get('reports/' + INVENTORY_REPORT, {'report_date': day})], None
         entity, where, _name, _code = QBO_ENTITIES[object_type]
+        if where is None:   # the exchange rates at the cut-off date
+            where = "AsOfDate = '%s'" % fields.Date.to_string(fields.Date.context_today(self))
         query = 'SELECT * FROM %s%s STARTPOSITION %d MAXRESULTS %d' % (
             entity, where and ' WHERE ' + where, start, QBO_PAGE)
         # Intuit leaves the entity out of QueryResponse when there are no rows
@@ -482,7 +498,7 @@ class QbConnection(models.Model):
         if isinstance(name, dict):   # the CustomerRef or VendorRef of an invoice or a bill
             name = name.get('name')
         # CompanyInfo and Preferences are one per company (Id 1)
-        return {'source_id': payload.get('Id') or _entity, 'source_realm': self.realm_id, 'normalized_name': name or False,
+        return {'source_id': payload.get('Id') or object_type == 'exchangerate' and name or _entity, 'source_realm': self.realm_id, 'normalized_name': name or False,
                 'normalized_code': code_field and payload.get(code_field) or False,
                 'normalized_active': payload.get('Active') is not False}
 
@@ -499,6 +515,8 @@ class QbConnection(models.Model):
                   'account': self._qb_load_account, 'term': self._qb_load_term, 'class': self._qb_load_dimension,
                   'location': self._qb_load_dimension, 'customer': self._qb_load_partner,
                   'vendor': self._qb_load_partner, 'item': self._qb_load_item,
+                  'exchangerate': self._qb_load_exchange_rate, 'estimate': self._qb_load_order,
+                  'purchaseorder': self._qb_load_order,
                   TRIAL_BALANCE: self._qb_load_opening}.get(staging.object_type)
         return loader(staging, staging.raw_payload or {}) if loader else None
 
@@ -936,7 +954,7 @@ class QbConnection(models.Model):
             if not account:
                 account = in_balance.filtered(lambda a: a.account_type == account_type)
             code = (row.get('CurrencyRef') or {}).get('value') or currency.name
-            foreign = code != currency.name and self.env['res.currency'].search([('name', '=', code)], limit=1)
+            foreign = code != currency.name and self._qb_currency(code)
             if code == currency.name:
                 home = amount
             elif home_field:
@@ -954,9 +972,140 @@ class QbConnection(models.Model):
         if problems:
             raise UserError(_('These open invoices, bills or credit notes cannot go into the opening entry (their '
                               'customer or vendor is not loaded, the Trial Balance has no single receivable or payable '
-                              'account for them, or their currency is not active in Odoo or has no HomeBalance or '
+                              'account for them, or their currency is not in Odoo or has no HomeBalance or '
                               'ExchangeRate): %s.', ', '.join(problems)))
         return items
+
+    def _qb_currency(self, code):
+        """Cola 1116: the currency of Odoo with that code, activated if it was not (an open item, estimate or purchase
+        order of QuickBooks is in it: before 1.1.7 it was left out with a warning), or nothing."""
+        currency = self.env['res.currency'].with_context(active_test=False).search([('name', '=', code)], limit=1)
+        if currency and not currency.active:
+            currency.active = True
+        return currency
+
+    def _qb_load_exchange_rate(self, staging, row):
+        """Cola 1116: QuickBooks' rate of a currency to the home one at the cut-off (Rate: home units for one unit of the
+        source) is a rate of the company in Odoo (units for one unit of the company's currency), for the currencies
+        active in Odoo or of a staged open item, estimate or purchase order (which it activates). A rate the company
+        already has that day is kept, and loading again never changes the one it made."""
+        project = staging.project_id
+        company = project.company_id
+        linked = self._qb_linked(project, 'exchangerate', staging.source_id)
+        if linked:
+            return self._qb_existing(staging, linked)
+        code, rate, day = row.get('SourceCurrencyCode'), row.get('Rate'), row.get('AsOfDate')
+        currency = self.env['res.currency'].with_context(active_test=False).search([('name', '=', code)], limit=1)
+        if (not currency or not rate or not day or currency == company.currency_id
+                or row.get('TargetCurrencyCode', company.currency_id.name) != company.currency_id.name):
+            return None
+        if not currency.active:
+            used = self.env['migration.staging.record'].search([
+                ('project_id', '=', project.id), ('object_type', 'in', [*QBO_OPEN_ITEMS, *QBO_ORDERS])])
+            if code not in {((s.raw_payload or {}).get('CurrencyRef') or {}).get('value') for s in used}:
+                return None
+            self._qb_currency(code)
+        own = self.env['res.currency.rate'].search([('currency_id', '=', currency.id),
+                                                    ('company_id', '=', company.id), ('name', '=', day)], limit=1)
+        if own:
+            return self._qb_existing(staging, own)
+        return 'res.currency.rate', {'currency_id': currency.id, 'company_id': company.id, 'name': day,
+                                     'rate': 1 / float(rate)}
+
+    def _qb_load_order(self, staging, row):
+        """Cola 1116: an open estimate or purchase order (QBO_ORDERS) in Odoo, with its customer or vendor, currency
+        (activated if it was not; an estimate's by a pricelist in it), lines (an item's product, quantity, unit price
+        and the tax its tax code became, else none, as in QuickBooks; a description only line as a note; the lines of a
+        group; a discount line as the discount of every line) and memo. Closed, rejected or converted ones are left out.
+        Loading again changes nothing: it may be confirmed or edited in Odoo."""
+        project = staging.project_id
+        model, partner_type, partner_ref, side, detail_type, qty_field = QBO_ORDERS[staging.object_type]
+        links = row.get('LinkedTxn') or []
+        if staging.object_type == 'estimate':
+            if row.get('TxnStatus') not in ('Pending', 'Accepted') or any(
+                    link.get('TxnType') == 'Invoice' for link in links):
+                return None
+        elif row.get('POStatus') != 'Open':
+            return None
+        linked = self._qb_linked(project, staging.object_type, staging.source_id)
+        if linked:
+            return self._qb_existing(staging, linked)
+        company = project.company_id
+        label = '%s %s' % (QBO_ENTITIES[staging.object_type][0], row.get('DocNumber') or staging.source_id)
+        partner = self._qb_linked(project, partner_type, (row.get(partner_ref) or {}).get('value'))
+        if not partner:
+            raise UserError(_('%(order)s: its customer or vendor %(partner)s is not loaded.', order=label,
+                              partner=(row.get(partner_ref) or {}).get('name')))
+        code = (row.get('CurrencyRef') or {}).get('value') or company.currency_id.name
+        currency = self._qb_currency(code)
+        if not currency:
+            raise UserError(_('%(order)s is in %(currency)s, a currency Odoo does not have.', order=label,
+                              currency=code))
+        Order, Line = self.env[model].with_company(company), self.env[model + '.line']
+        tax_field = next(name for name in ('tax_ids', 'tax_id', 'taxes_id') if name in Line._fields)
+        rows = []
+        for line in row.get('Line') or []:
+            rows += (line.get('GroupLineDetail') or {}).get('Line') or [line]
+        lines, discount = [], 0.0
+        for line in rows:
+            kind = line.get('DetailType')
+            detail = line.get(kind) or {}
+            if kind == detail_type:
+                item = detail.get('ItemRef') or {}
+                product = self._qb_linked(project, 'item', item.get('value'))
+                if not product:
+                    raise UserError(_('%(order)s has a line of %(item)s, which is not loaded as a product.',
+                                      order=label, item=item.get('name') or item.get('value')))
+                qty = float(detail.get('Qty') or 1)
+                price = detail.get('UnitPrice')
+                tax = self._qb_code_tax(project, (detail.get('TaxCodeRef') or {}).get('value'), side)
+                vals = {'product_id': product.product_variant_id.id, 'name': line.get('Description') or product.name,
+                        qty_field: qty, tax_field: [Command.set(tax.ids if tax else [])],
+                        'price_unit': float(price) if price is not None else float(line.get('Amount') or 0) / qty}
+                if model == 'purchase.order' and row.get('DueDate'):
+                    vals['date_planned'] = row['DueDate']
+                lines.append(vals)
+            elif kind == 'DescriptionOnly' and line.get('Description'):
+                lines.append({'display_type': 'line_note', 'name': line['Description']})
+            elif kind == 'DiscountLineDetail':
+                subtotal = sum(float(other.get('Amount') or 0) for other in rows if other.get('DetailType') == detail_type)
+                discount = float(detail.get('DiscountPercent') or 0) if detail.get('PercentBased') else (
+                    subtotal and 100 * float(line.get('Amount') or 0) / subtotal)
+            elif kind == 'AccountBasedExpenseLineDetail':
+                raise UserError(_('%(order)s has a line on an account, with no item: a purchase order of Odoo needs a '
+                                  'product on each line. Create it by hand.', order=label))
+            # SubTotalLineDetail: a total of the other lines
+        for vals in lines:
+            if discount and 'product_id' in vals:
+                vals['discount'] = discount
+        vals = {'partner_id': partner.id, 'company_id': company.id, 'origin': label,
+                'order_line': [Command.create(line) for line in lines]}
+        if row.get('TxnDate'):
+            vals['date_order'] = row['TxnDate']
+        memo = ((row.get('CustomerMemo') or {}).get('value') if model == 'sale.order' else row.get('Memo'))
+        if memo:
+            vals['note' if 'note' in Order._fields else 'notes'] = memo
+        if model == 'purchase.order':
+            vals['currency_id'] = currency.id
+        else:
+            if row.get('ExpirationDate'):
+                vals['validity_date'] = row['ExpirationDate']
+            if currency != company.currency_id:
+                Pricelist = self.env['product.pricelist'].with_company(company)
+                vals['pricelist_id'] = (Pricelist.search([('currency_id', '=', currency.id),
+                                                          ('company_id', 'in', (company.id, False))], limit=1)
+                                        or Pricelist.create({'name': 'QuickBooks %s' % code,
+                                                             'currency_id': currency.id,
+                                                             'company_id': company.id})).id
+        if 'picking_type_id' in Order._fields and not Order.default_get(['picking_type_id']).get('picking_type_id'):
+            # Odoo 18+ makes the warehouse of a new company only in tests (stock, res_company.py): without one, no
+            # purchase order of Odoo can say where its goods go
+            raise UserError(_('%(company)s has no warehouse to receive %(order)s in: create one in Inventory and load '
+                              'again.', company=company.name, order=label))
+        order = Order.create(vals)
+        if model == 'purchase.order' and not links:
+            order.button_confirm()
+        return self._qb_existing(staging, order)
 
     def _qb_opening_move(self, project, balances, items, cutoff):
         """One posted entry in the journal Odoo's own opening entry takes (the first general journal of the company),
