@@ -339,3 +339,126 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(self._tie_out('trial_balance', 'QB1020'), (50.0, 50.0, False))
         self.assertEqual(self._tie_out('ar_aging', 'QB1200'), (500.0, 500.0, False))
         self.assertFalse(self.project.reconciliation_line_ids.filtered('is_blocking'))
+
+    # Cola 1116: what the customer still works on at the cut-off. Intuit's schema (QuickBooks-V3-Java-SDK, Finance.xsd):
+    # Estimate (TxnStatus Pending, Accepted, Closed, Rejected; LinkedTxn its Invoice once converted; ExpirationDate,
+    # CustomerMemo), PurchaseOrder (POStatus Open or Closed, PurchaseOrderStatusEnum; LinkedTxn its Bill; DueDate, Memo),
+    # their Line (SalesItemLineDetail / ItemBasedExpenseLineDetail: ItemRef, Qty, UnitPrice, TaxCodeRef; DescriptionOnly;
+    # DiscountLineDetail: PercentBased, DiscountPercent; SubTotalLineDetail; GroupLineDetail with its own Line) and
+    # ExchangeRate (SourceCurrencyCode, TargetCurrencyCode, Rate: home units for one unit of the source, AsOfDate).
+    def _item(self):
+        self.intuit['Item'] = [{'Id': '11', 'Name': 'Pump', 'FullyQualifiedName': 'Pump', 'Type': 'NonInventory',
+                                'UnitPrice': 10.0, 'Active': True}]
+
+    @staticmethod
+    def _sales_line(qty, price, kind='SalesItemLineDetail'):
+        return {'DetailType': kind, 'Amount': qty * price, 'Description': 'Pump %s' % qty,
+                kind: {'ItemRef': _ref('11', 'Pump'), 'Qty': qty, 'UnitPrice': price}}
+
+    def _orders(self, model):
+        return self.env[model].search([('company_id', '=', self.company.id)], order='id')
+
+    def test_13_open_estimates_are_quotations_and_the_others_stay_in_quickbooks(self):
+        self._item()
+        chf = self.env.ref('base.CHF')
+        chf.active = False
+        self.intuit['Estimate'] = [
+            {'Id': '41', 'DocNumber': 'E-41', 'TxnStatus': 'Pending', 'TxnDate': '2026-10-20',
+             'ExpirationDate': '2026-11-20', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'CustomerMemo': {'value': 'Thanks'}, 'Line': [
+                 self._sales_line(2, 10.0), {'DetailType': 'DescriptionOnly', 'Description': 'Installed on site'},
+                 {'DetailType': 'GroupLineDetail', 'GroupLineDetail': {'Line': [self._sales_line(1, 30.0)]}},
+                 {'DetailType': 'SubTotalLineDetail', 'Amount': 50.0, 'SubTotalLineDetail': {}},
+                 {'DetailType': 'DiscountLineDetail', 'Amount': 5.0,
+                  'DiscountLineDetail': {'PercentBased': True, 'DiscountPercent': 10}}]},
+            # accepted, in Swiss francs (a currency not active in Odoo): a quotation in its currency
+            {'Id': '42', 'DocNumber': 'E-42', 'TxnStatus': 'Accepted', 'TxnDate': '2026-10-21',
+             'CustomerRef': _ref('2', 'Jardins de Lyon'), 'CurrencyRef': _ref('CHF', 'Swiss Franc'),
+             'Line': [self._sales_line(3, 12.5)]},
+            {'Id': '43', 'TxnStatus': 'Closed', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'Line': [self._sales_line(1, 10.0)]},
+            {'Id': '44', 'TxnStatus': 'Rejected', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'Line': [self._sales_line(1, 10.0)]},
+            {'Id': '45', 'TxnStatus': 'Accepted', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'LinkedTxn': [{'TxnId': '130', 'TxnType': 'Invoice'}], 'Line': [self._sales_line(1, 10.0)]},
+        ]
+        load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        orders = self._orders('sale.order')
+        self.assertEqual(orders, self._loaded('estimate', '41') | self._loaded('estimate', '42'))
+        first, second = orders
+        self.assertEqual((first.state, first.partner_id, first.origin, str(first.validity_date), first.currency_id),
+                         ('draft', self._loaded('customer', '1'), 'Estimate E-41', '2026-11-20', self.usd))
+        self.assertIn('Thanks', str(first.note))
+        self.assertEqual([(line.display_type or 'product', line.product_uom_qty, line.price_unit, line.discount)
+                          for line in first.order_line],
+                         [('product', 2.0, 10.0, 10.0), ('line_note', 0.0, 0.0, 0.0), ('product', 1.0, 30.0, 10.0)])
+        self.assertEqual(first.amount_untaxed, 45.0)
+        self.assertEqual(first.order_line[0].product_id, self._loaded('item', '11').product_variant_id)
+        self.assertTrue(chf.active)
+        self.assertEqual((second.state, second.currency_id, second.amount_untaxed), ('draft', chf, 37.5))
+        for source_id in ('43', '44', '45'):
+            staging = self.env['migration.staging.record'].search([
+                ('project_id', '=', self.project.id), ('object_type', '=', 'estimate'), ('source_id', '=', source_id)])
+            self.assertIsNone(self.connection._migration_load_vals(staging))
+        first.order_line[0].product_uom_qty = 4   # edited in Odoo: loading again changes and duplicates nothing
+        self._engine('load')
+        self.assertEqual(self._orders('sale.order'), orders)
+        self.assertEqual(first.order_line[0].product_uom_qty, 4.0)
+
+    def test_14_open_purchase_orders_are_purchase_orders_and_the_closed_ones_stay_in_quickbooks(self):
+        self._item()
+        line = self._sales_line(5, 8.0, 'ItemBasedExpenseLineDetail')
+        self.intuit['PurchaseOrder'] = [
+            # nothing received or billed yet: the vendor has it, Odoo confirms it and waits for the goods
+            {'Id': '61', 'DocNumber': 'PO-61', 'POStatus': 'Open', 'TxnDate': '2026-10-15', 'DueDate': '2026-11-05',
+             'VendorRef': _ref('56', "Bob's Burger Joint"), 'Memo': 'Back door', 'Line': [line]},
+            # partly billed (a LinkedTxn to its Bill): a request for quotation, so nothing is billed twice
+            {'Id': '62', 'DocNumber': 'PO-62', 'POStatus': 'Open', 'VendorRef': _ref('56', "Bob's Burger Joint"),
+             'LinkedTxn': [{'TxnId': '150', 'TxnType': 'Bill'}], 'Line': [line]},
+            {'Id': '63', 'POStatus': 'Closed', 'VendorRef': _ref('56', "Bob's Burger Joint"), 'Line': [line]},
+        ]
+        load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        orders = self._orders('purchase.order')
+        self.assertEqual(orders, self._loaded('purchaseorder', '61') | self._loaded('purchaseorder', '62'))
+        confirmed, draft = orders
+        self.assertEqual((confirmed.state, confirmed.partner_id, confirmed.origin, confirmed.currency_id,
+                          confirmed.amount_untaxed), ('purchase', self._loaded('vendor', '56'), 'PurchaseOrder PO-61',
+                                                      self.usd, 40.0))
+        self.assertEqual((confirmed.order_line.product_qty, confirmed.order_line.price_unit,
+                          str(confirmed.order_line.date_planned.date())), (5.0, 8.0, '2026-11-05'))
+        self.assertIn('Back door', str(confirmed['note' if 'note' in confirmed._fields else 'notes']))
+        self.assertEqual(draft.state, 'draft')
+        self._engine('load')
+        self.assertEqual(self._orders('purchase.order'), orders)
+        self.assertEqual(confirmed.state, 'purchase')
+
+    def test_15_exchange_rates_activate_the_currencies_of_open_items_without_overwriting_rates(self):
+        """Before 1.1.7 an open invoice in a currency not active in Odoo stopped the opening entry."""
+        chf, jpy = self.env.ref('base.CHF'), self.env.ref('base.JPY')
+        (chf | jpy).active = False
+        Rate = self.env['res.currency.rate']
+        today = fields.Date.to_string(fields.Date.context_today(self.connection))
+        own = Rate.create({'currency_id': self.eur.id, 'company_id': self.company.id, 'name': today, 'rate': 0.8})
+        self.intuit['Invoice'].append({'Id': '132', 'DocNumber': '1039', 'CustomerRef': _ref('2', 'Jardins de Lyon'),
+                                       'DueDate': '2026-12-20', 'CurrencyRef': _ref('CHF', 'Swiss Franc'),
+                                       'ExchangeRate': 1.1, 'Balance': 100.0, 'HomeBalance': 110.0})
+        self.intuit['ExchangeRate'] = [
+            {'SourceCurrencyCode': code, 'TargetCurrencyCode': 'USD', 'Rate': rate, 'AsOfDate': today}
+            for code, rate in (('CHF', 1.1), ('EUR', 1.2), ('JPY', 0.0067))]
+        # debit 1000 + 530 + 200 = credit 108.09 + 1021.91 + 600 = 1730
+        self.trial_balance[1] = _row('84', 'Accounts Receivable (A/R)', '530.00')
+        self.trial_balance[4] = _row('92', 'Retained Earnings', credit='1021.91')
+        load = self._load()
+        self.assertEqual(self._loaded('custom', 'TrialBalance').state, 'posted', load.error_messages)
+        francs = self._lines('QB1200').filtered(lambda line: line.name == '1039')
+        self.assertEqual((francs.currency_id, francs.amount_currency, francs.balance), (chf, 100.0, 110.0))
+        self.assertTrue(chf.active)
+        self.assertFalse(jpy.active)   # nothing open in yen: neither activated nor given a rate
+        rates = Rate.search([('company_id', '=', self.company.id), ('name', '=', today)])
+        self.assertEqual(rates.mapped('currency_id'), chf | self.eur)
+        self.assertAlmostEqual(rates.filtered(lambda r: r.currency_id == chf).rate, 1 / 1.1)
+        self.assertEqual(own.rate, 0.8)   # the rate the customer had is kept
+        self._engine('load')
+        self.assertEqual(Rate.search([('company_id', '=', self.company.id), ('name', '=', today)]), rates)
