@@ -1,5 +1,16 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 17.0.1.1.7 (unreleased)
+- Open estimates (Pending or Accepted, not converted into an invoice) become quotations of Odoo, and open purchase
+  orders become purchase orders: confirmed when nothing of them is billed yet, a request for quotation when part is.
+  Each keeps its customer or vendor, currency, lines (product, quantity, unit price, discount, the tax its tax code
+  became), notes and memo. Closed, rejected or converted ones stay in QuickBooks. Loading again changes nothing.
+- The exchange rates of QuickBooks at the cut-off date become rates of the company, for the currencies active in Odoo
+  or used by an open invoice, bill, credit note, estimate or purchase order. A rate the company already has that day
+  is kept.
+- An open item in a currency that is not active in Odoo now activates it and goes into the opening entry. Before, it
+  was left out with a warning.
+
 ## 17.0.1.1.6 (unreleased)
 - A US company with the chart of accounts Odoo gives it loads again: in Odoo 19 and 20 that is the chart us
   (l10n_us_account, installed with Accounting), which 1.1.5 took for another country's and stopped the load.
