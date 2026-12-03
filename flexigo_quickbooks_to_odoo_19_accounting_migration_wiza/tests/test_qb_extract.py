@@ -34,8 +34,8 @@ def _queried(rows, where):
 
 
 TYPES = ['companyinfo', 'preferences', 'account', 'taxagency', 'taxrate', 'taxcode', 'term', 'class', 'location',
-         'customer', 'vendor', 'item', 'invoice', 'creditmemo',
-         'bill', 'vendorcredit', 'custom']
+         'customer', 'vendor', 'item', 'exchangerate', 'invoice', 'creditmemo',
+         'bill', 'vendorcredit', 'estimate', 'purchaseorder', 'custom']
 QUERIES = [
     "SELECT * FROM CompanyInfo STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Preferences STARTPOSITION 1 MAXRESULTS 1000",
@@ -50,15 +50,21 @@ QUERIES = [
     "SELECT * FROM Customer WHERE Active IN (true, false) STARTPOSITION 1001 MAXRESULTS 1000",
     "SELECT * FROM Vendor WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Item WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
+    # Cola 1116: the rates at the cut-off date (today), as the Trial Balance
+    "SELECT * FROM ExchangeRate WHERE AsOfDate = 'TODAY' STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Invoice WHERE Balance > '0' STARTPOSITION 1 MAXRESULTS 1000",
     # every credit note: RemainingCredit is not filterable and VendorCredit.Balance only in QBW (Finance.xsd)
     "SELECT * FROM CreditMemo STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Bill WHERE Balance > '0' STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM VendorCredit STARTPOSITION 1 MAXRESULTS 1000",
+    # every estimate and purchase order: only the open ones are loaded (TxnStatus, POStatus)
+    "SELECT * FROM Estimate STARTPOSITION 1 MAXRESULTS 1000",
+    "SELECT * FROM PurchaseOrder STARTPOSITION 1 MAXRESULTS 1000",
 ]
 COUNTS = {'companyinfo': 1, 'preferences': 1, 'account': 1, 'taxagency': 1, 'taxrate': 1, 'taxcode': 1, 'class': 1,
           'location': 1, 'customer': 1001, 'vendor': 1, 'item': 1, 'invoice': 1,
-          'creditmemo': 1, 'bill': 1, 'vendorcredit': 1, 'custom': 2}
+          'creditmemo': 1, 'bill': 1, 'vendorcredit': 1, 'exchangerate': 1, 'estimate': 1, 'purchaseorder': 1,
+          'custom': 2}
 
 
 def _trial_balance(end_date):
@@ -127,6 +133,13 @@ class TestQbExtract(RelayStandIn, TransactionCase):
             'Bill': [{'Id': '150', 'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"}, 'Balance': 108.09}],
             'VendorCredit': [{'Id': '170', 'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"},
                               'Balance': 8.09}],
+            # Cola 1116 (Finance.xsd): an ExchangeRate has no Id, its source currency is its key
+            'ExchangeRate': [{'SourceCurrencyCode': 'EUR', 'TargetCurrencyCode': 'USD', 'Rate': 1.08,
+                              'AsOfDate': '2026-12-03'}],
+            'Estimate': [{'Id': '41', 'DocNumber': 'E-41', 'TxnStatus': 'Pending',
+                          'CustomerRef': {'value': '1', 'name': 'Customer 1'}}],
+            'PurchaseOrder': [{'Id': '61', 'DocNumber': 'PO-61', 'POStatus': 'Open',
+                               'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"}}],
         }
 
     def _intuit(self, module, platform, method, path, **kwargs):
@@ -186,10 +199,11 @@ class TestQbExtract(RelayStandIn, TransactionCase):
             mock.assert_not_called()
         calls = self.relay.call_args_list
         self.assertEqual({c.args[:3] for c in calls}, {(MODULE, 'quickbooks@%d' % connection.id, 'GET')})
-        self.assertEqual([c.kwargs['params']['query'] for c in calls[:-2]], QUERIES)
+        today = fields.Date.to_string(fields.Date.context_today(connection))
+        self.assertEqual([c.kwargs['params']['query'] for c in calls[:-2]],
+                         [query.replace('TODAY', today) for query in QUERIES])
         self.assertEqual({c.args[3] for c in calls[:-2]}, {'v3/company/9130/query'})
         self.assertEqual({c.kwargs['params']['minorversion'] for c in calls}, {'75'})
-        today = fields.Date.to_string(fields.Date.context_today(connection))
         # both reports at the same date, each with its parameter: end_date, and report_date for the inventory
         # (QuickBooks-V3-DotNET-SDK, Test/Intuit.Ipp.Test/SDKV3Test/Services/QBO/Reports.cs)
         self.assertEqual([(c.args[3], c.kwargs['params']) for c in calls[-2:]],
@@ -197,6 +211,7 @@ class TestQbExtract(RelayStandIn, TransactionCase):
                           ('v3/company/9130/reports/InventoryValuationSummary',
                            {'report_date': today, 'minorversion': '75'})])
         self.assertEqual(self._counts(), COUNTS)
+        self.assertEqual(self._staged().filtered(lambda s: s.object_type == 'exchangerate').mapped('source_id'), ['EUR'])
         reports = self._staged().filtered(lambda s: s.object_type == 'custom')
         self.assertEqual([(report.source_id, report.normalized_code, report.raw_payload) for report in reports],
                          [('TrialBalance', today, _trial_balance(today)),
