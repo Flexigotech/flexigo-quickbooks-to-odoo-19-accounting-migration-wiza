@@ -9,9 +9,12 @@ class MigrationStagingRecord(models.Model):
     # opening entry; the base does not know them. A required selection needs a policy for the values it adds.
     object_type = fields.Selection(selection_add=[('creditmemo', 'CreditMemo'), ('vendorcredit', 'VendorCredit'),
                                                   ('preferences', 'Preferences'), ('taxagency', 'TaxAgency'),
-                                                  ('taxrate', 'TaxRate')],
+                                                  ('taxrate', 'TaxRate'), ('exchangerate', 'ExchangeRate'),
+                                                  ('estimate', 'Estimate'), ('purchaseorder', 'PurchaseOrder')],
                                    ondelete={'creditmemo': 'cascade', 'vendorcredit': 'cascade',
-                                             'preferences': 'cascade', 'taxagency': 'cascade', 'taxrate': 'cascade'})
+                                             'preferences': 'cascade', 'taxagency': 'cascade', 'taxrate': 'cascade',
+                                             'exchangerate': 'cascade', 'estimate': 'cascade',
+                                             'purchaseorder': 'cascade'})
 
 
 class MigrationReconciliation(models.Model):
