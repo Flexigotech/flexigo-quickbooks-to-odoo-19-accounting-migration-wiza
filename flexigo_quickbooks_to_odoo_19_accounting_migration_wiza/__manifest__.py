@@ -4,11 +4,9 @@
     'images': ["static/description/fgt/cover.gif"],
     'support': 'comercial@flexigobe.com',
     'name': 'QuickBooks Migration Odoo',
-    'version': '20.0.1.1.6',
+    'version': '20.0.1.1.7',
     'category': 'Accounting/Data Migration',
     'license': 'OPL-1',
-    'price': 9.0,
-    'currency': 'EUR',
     'summary': 'Move QuickBooks Online into Odoo 20 once, at a cut-off date. Needs FlexigoTech Cloud subscription (from 49 EUR/month, VAT excl.). Moves your QuickBooks Online books into Odoo 20 at a cut-off date: master data, one opening entry with the open items, stock and a reconciliation account by account.',
     'depends': [
         'flexigotech_cloud',
