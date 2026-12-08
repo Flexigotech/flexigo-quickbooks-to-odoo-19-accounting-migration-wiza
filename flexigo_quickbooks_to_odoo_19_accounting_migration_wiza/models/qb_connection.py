@@ -48,6 +48,8 @@ QBO_ENTITIES = {
     'location': ('Department', ACTIVE_TOO, 'FullyQualifiedName', None),
     'customer': ('Customer', ACTIVE_TOO, 'DisplayName', None),
     'vendor': ('Vendor', ACTIVE_TOO, 'DisplayName', None),
+    # Cola 1119: the employees (IntuitNamesTypes.xsd, Employee), loaded when Odoo has Employees (hr)
+    'employee': ('Employee', ACTIVE_TOO, 'DisplayName', 'EmployeeNumber'),
     'item': ('Item', ACTIVE_TOO, 'FullyQualifiedName', 'Sku'),
     # Cola 1116: the rates at the cut-off date (its WHERE is AsOfDate = today, as the Trial Balance); no Id: one a currency
     'exchangerate': ('ExchangeRate', None, 'SourceCurrencyCode', 'AsOfDate'),
@@ -60,6 +62,9 @@ QBO_ENTITIES = {
     # Cola 1116: every estimate and purchase order comes; the loader takes the open ones (QBO_ORDERS)
     'estimate': ('Estimate', '', 'CustomerRef', 'DocNumber'),
     'purchaseorder': ('PurchaseOrder', '', 'VendorRef', 'DocNumber'),
+    # Cola 1119: every time activity (Finance.xsd, TimeActivity), the hours of an employee or a vendor, loaded as
+    # timesheets when Odoo has Timesheets (hr_timesheet); after the customers, whose projects they go on
+    'timeactivity': ('TimeActivity', '', 'EmployeeRef', 'TxnDate'),
 }
 TRIAL_BALANCE = 'custom'
 # BW step 4b-2d: staged as 'custom' too, by its Header.ReportName (the reports of Intuit say it: QuickBooks-V3-DotNET-SDK,
@@ -147,6 +152,18 @@ def _report_rows(report):
     for row in rows:   # the rows of a section are added to the list being walked
         rows += (row.get('Rows') or {}).get('Row', [])
     return [row['ColData'] for row in rows if (row.get('ColData') or [{}])[0].get('id')]
+
+
+def _hours(row):
+    """Cola 1119: the hours of a TimeActivity (Finance.xsd): Hours, Minutes and Seconds; without them, EndTime less
+    StartTime less BreakHours, BreakMinutes and BreakSeconds (dateTime with its offset: «Z» is read as UTC)."""
+    if any(row.get(key) is not None for key in ('Hours', 'Minutes', 'Seconds')):
+        return int(row.get('Hours') or 0) + int(row.get('Minutes') or 0) / 60 + int(row.get('Seconds') or 0) / 3600
+    if not (row.get('StartTime') and row.get('EndTime')):
+        return 0.0
+    start, end = (datetime.fromisoformat(row[key].replace('Z', '+00:00')) for key in ('StartTime', 'EndTime'))
+    pause = int(row.get('BreakHours') or 0) * 3600 + int(row.get('BreakMinutes') or 0) * 60 + int(row.get('BreakSeconds') or 0)
+    return ((end - start).total_seconds() - pause) / 3600
 
 
 def _retry_wait(response, attempt):
@@ -500,7 +517,7 @@ class QbConnection(models.Model):
             return {'source_id': report, 'source_realm': self.realm_id, 'normalized_name': report,
                     'normalized_code': header.get('EndPeriod') or False, 'normalized_active': True}
         _entity, _where, name_field, code_field = QBO_ENTITIES[object_type]
-        name = payload.get(name_field) or payload.get('Name')
+        name = payload.get(name_field) or payload.get('Name') or payload.get('VendorRef')   # a vendor's time activity
         if isinstance(name, dict):   # the CustomerRef or VendorRef of an invoice or a bill
             name = name.get('name')
         # CompanyInfo and Preferences are one per company (Id 1)
@@ -522,7 +539,8 @@ class QbConnection(models.Model):
                   'location': self._qb_load_dimension, 'customer': self._qb_load_partner,
                   'vendor': self._qb_load_partner, 'item': self._qb_load_item,
                   'exchangerate': self._qb_load_exchange_rate, 'estimate': self._qb_load_order,
-                  'purchaseorder': self._qb_load_order,
+                  'purchaseorder': self._qb_load_order, 'employee': self._qb_load_employee,
+                  'timeactivity': self._qb_load_time,
                   TRIAL_BALANCE: self._qb_load_opening}.get(staging.object_type)
         return loader(staging, staging.raw_payload or {}) if loader else None
 
@@ -1135,6 +1153,96 @@ class QbConnection(models.Model):
         if model == 'purchase.order' and not links:
             order.button_confirm()
         return self._qb_existing(staging, order)
+
+    def _qb_not_installed(self, staging, message):
+        """Cola 1119: the employees or time activities of QuickBooks with no app of Odoo to go to are said once, in the
+        log of the load, on the first of them, with how many there are; the others are left out. Loading again once the
+        app is installed loads them."""
+        staged = self.env['migration.staging.record'].search([
+            ('project_id', '=', staging.project_id.id), ('object_type', '=', staging.object_type),
+            ('validation_status', '!=', 'invalid')], order='id')
+        if staging == staged[:1]:
+            raise UserError(message % {'count': len(staged)})
+        return None
+
+    def _qb_has_timesheets(self):
+        """Cola 1119: Timesheets (hr_timesheet) is installed: it gives the analytic lines of Odoo their project."""
+        return 'hr.employee' in self.env and 'project_id' in self.env['account.analytic.line']._fields
+
+    def _qb_load_employee(self, staging, row):
+        """Cola 1119: an employee of QuickBooks (IntuitNamesTypes.xsd, Employee) is an employee of Odoo in the company
+        of the project, with its work email and phones and its hourly cost (CostRate, which costs its timesheets);
+        archived when it is inactive or released. One of the company with the same work email is linked, not made
+        twice. Its SSN, birth date, gender and home address stay in QuickBooks. Loading again changes nothing."""
+        if 'hr.employee' not in self.env:
+            return self._qb_not_installed(staging, _('QuickBooks has %(count)s employees and Employees is not installed in '
+                                                     'Odoo: they were not loaded. Install Employees and load again.'))
+        project = staging.project_id
+        linked = self._qb_linked(project, 'employee', staging.source_id)
+        if linked:
+            return self._qb_existing(staging, linked)
+        company = project.company_id
+        Employee = self.env['hr.employee'].with_company(company).with_context(active_test=False)
+        email = (row.get('PrimaryEmailAddr') or {}).get('Address')
+        same = email and Employee.search([('company_id', '=', company.id), ('work_email', '=ilike', email)], limit=1)
+        if same:
+            return self._qb_existing(staging, same)
+        today = fields.Date.to_string(fields.Date.context_today(self))
+        vals = {'name': staging.normalized_name or ' '.join(filter(None, (row.get('GivenName'), row.get('FamilyName')))),
+                'company_id': company.id, 'work_email': email or False,
+                'work_phone': (row.get('PrimaryPhone') or {}).get('FreeFormNumber') or False,
+                'mobile_phone': (row.get('Mobile') or {}).get('FreeFormNumber') or False,
+                'active': staging.normalized_active and (row.get('ReleasedDate') or '9999') > today}
+        if row.get('CostRate') and 'hourly_cost' in Employee._fields:
+            vals['hourly_cost'] = float(row['CostRate'])
+        return 'hr.employee', vals
+
+    def _qb_load_time(self, staging, row):
+        """Cola 1119: a time activity of QuickBooks (Finance.xsd, TimeActivity) is a timesheet of Odoo on its day
+        (TxnDate) with its description: of its employee, or of its vendor (a contractor: an employee of the company with
+        the vendor's name, made once); on the project of its customer (ProjectRef, else CustomerRef: one project each,
+        made once; none, the project «QuickBooks time»); its hours are Hours, Minutes and Seconds or, without them,
+        EndTime less StartTime less the break. Odoo costs it at the employee's hourly cost. Loading again changes
+        nothing."""
+        if not self._qb_has_timesheets():
+            return self._qb_not_installed(staging, _('QuickBooks has %(count)s time activities (hours worked) and '
+                                                     'Timesheets is not installed in Odoo: they were not loaded. Install '
+                                                     'Timesheets and load again to have them as timesheets.'))
+        project = staging.project_id
+        linked = self._qb_linked(project, 'timeactivity', staging.source_id)
+        if linked:
+            return self._qb_existing(staging, linked)
+        company = project.company_id
+        if row.get('NameOf') == 'Vendor':
+            ref = row.get('VendorRef') or {}
+            employee = self._qb_linked(project, 'timeactivity', 'vendor/%s' % ref.get('value'))
+            vendor = self._qb_linked(project, 'vendor', ref.get('value'))
+            if not employee and (vendor or ref.get('name')):
+                Employee = self.env['hr.employee'].with_company(company)
+                vals = {'name': vendor.name if vendor else ref['name'], 'company_id': company.id}
+                if 'employee_type' in Employee._fields:   # 17-19; Odoo 20 has types of its own (hr.employee.type)
+                    vals['employee_type'] = 'freelance'
+                employee = Employee.create(vals)
+                self._qb_existing(staging, employee, 'vendor/%s' % ref.get('value'))
+        else:
+            ref = row.get('EmployeeRef') or row.get('OtherNameRef') or {}
+            employee = self._qb_linked(project, 'employee', (row.get('EmployeeRef') or {}).get('value'))
+        if not employee:
+            raise UserError(_('TimeActivity %(id)s is the time of %(name)s, who is not loaded as an employee or a vendor.',
+                              id=staging.source_id, name=ref.get('name') or ref.get('value')))
+        ref = row.get('ProjectRef') or row.get('CustomerRef') or {}
+        key = 'project/%s' % (ref.get('value') or '')
+        task_project = self._qb_linked(project, 'timeactivity', key)
+        if not task_project:
+            customer = self._qb_linked(project, 'customer', ref.get('value'))
+            task_project = self.env['project.project'].with_company(company).create({
+                'name': customer.name if customer else ref.get('name') or _('QuickBooks time'),
+                'partner_id': customer.id if customer else False, 'company_id': company.id, 'allow_timesheets': True})
+            self._qb_existing(staging, task_project, key)
+        return 'account.analytic.line', {'name': row.get('Description') or '/', 'employee_id': employee.id,
+                                         'project_id': task_project.id, 'company_id': company.id,
+                                         'date': row.get('TxnDate') or fields.Date.context_today(self),
+                                         'unit_amount': _hours(row)}
 
     def _qb_opening_move(self, project, balances, items, cutoff):
         """One posted entry in the journal Odoo's own opening entry takes (the first general journal of the company),
