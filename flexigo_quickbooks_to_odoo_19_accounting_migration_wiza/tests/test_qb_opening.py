@@ -535,6 +535,75 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(mapped.order_line[field], free)
         self.assertEqual(totals(mapped), ['20.00', '0.00', '20.00'])
 
+    def test_25_a_tax_code_with_rates_on_both_sides_is_mapped_for_each_use(self):
+        """1.1.10, R-k of equipo-marc (I4): a tax code with rates on both sides that becomes no tax by itself
+        (Australia's GST free: three 0 % sales taxes in l10n_au) could only be mapped to one tax, which is of one use:
+        the orders of the other side stopped for ever with «map it ... and load again». Now a side with no mapping of
+        its use becomes a tax by its rates when it can, and the code can be mapped once by its Id and once by its name,
+        a tax of each use. (m11) A US estimate with TotalTax 0 has no tax even when TAX is mapped by hand."""
+        self._item()
+        country = self.env.ref('base.us')
+        # rates become taxes of the fiscal country (_qb_rate_tax): both, as in a company made in the US (test_qb_tax)
+        self.company.write({'country_id': country.id, 'account_fiscal_country_id': country.id})
+        self.env['account.tax.group'].create({'name': 'GST', 'company_id': self.company.id, 'country_id': country.id})
+        Tax = self.env['account.tax'].with_company(self.company)
+        free, export, free_buy, _input, gst_buy, state = (
+            Tax.create({'name': name, 'amount': amount, 'amount_type': 'percent', 'type_tax_use': use,
+                        'company_id': self.company.id, 'country_id': country.id})
+            for name, amount, use in (('GST free', 0, 'sale'), ('Export', 0, 'sale'),
+                                      ('GST free purchases', 0, 'purchase'), ('Input taxed', 0, 'purchase'),
+                                      ('GST 10 purchases', 10, 'purchase'), ('State 8', 8, 'sale')))
+        self.project.mapping_set_id = self.env['migration.mapping.set'].create({
+            'name': 'QB opening map', 'version': 'au', 'project_id': self.project.id})
+        Value = self.env['migration.mapping.value']
+        for source, tax in (('5', free), ('7', export), ('TAX', state)):
+            Value.create({'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code',
+                          'source_value': source, 'target_model': 'account.tax', 'target_record_id': tax.id})
+        self.intuit['TaxRate'] = [{'Id': rate, 'Name': name, 'RateValue': amount, 'AgencyRef': _ref('1', 'ATO'),
+                                   'Active': True}
+                                  for rate, name, amount in (('51', 'GST free (sales)', 0), ('52', 'GST free (purchases)', 0),
+                                                             ('53', 'GST (purchases)', 10), ('54', 'Export', 0))]
+        rates = lambda rate: {'TaxRateDetail': [{'TaxRateRef': _ref(rate, rate), 'TaxTypeApplicable': 'TaxOnAmount',
+                                                 'TaxOrder': 0}]}
+        self.intuit['TaxCode'] = [
+            {'Id': '5', 'Name': 'GST free', 'Active': True, 'SalesTaxRateList': rates('51'),
+             'PurchaseTaxRateList': rates('52')},
+            {'Id': '7', 'Name': 'Export and GST', 'Active': True, 'SalesTaxRateList': rates('54'),
+             'PurchaseTaxRateList': rates('53')},
+            {'Id': 'TAX', 'Name': 'TAX', 'Active': True}]
+
+        def estimate(number, code, detail=None):
+            line = self._sales_line(2, 10.0)
+            line['SalesItemLineDetail']['TaxCodeRef'] = _ref(code, code)
+            return dict({'Id': number, 'DocNumber': 'E-%s' % number, 'TxnStatus': 'Pending', 'Line': [line],
+                         'CustomerRef': _ref('1', "Amy's Bird Sanctuary"), 'TotalAmt': 20.0},
+                        **({'TxnTaxDetail': detail} if detail else {}))
+
+        def order(number, code):
+            line = self._sales_line(2, 10.0, 'ItemBasedExpenseLineDetail')
+            line['ItemBasedExpenseLineDetail']['TaxCodeRef'] = _ref(code, code)
+            return {'Id': number, 'DocNumber': 'PO-%s' % number, 'POStatus': 'Open', 'Line': [line],
+                    'VendorRef': _ref('56', "Bob's Burger Joint")}
+        self.intuit['Estimate'] = [estimate('71', '5'), estimate('72', '7'), estimate('73', 'TAX', {'TotalTax': 0})]
+        self.intuit['PurchaseOrder'] = [order('81', '5'), order('82', '7')]
+        load = self._load()
+        taxes = lambda record: record.order_line[next(name for name in ('tax_ids', 'tax_id', 'taxes_id')
+                                                      if name in record.order_line._fields)]
+        self.assertEqual([taxes(self._loaded('estimate', number)) for number in ('71', '72', '73')],
+                         [free, export, Tax], load.error_messages)
+        # the purchase side of code 7 is not mapped and its 10 % rate is one tax of Odoo: it becomes that tax
+        self.assertEqual(taxes(self._loaded('purchaseorder', '82')), gst_buy, load.error_messages)
+        # the purchase side of code 5 is not mapped and 0 % is two purchase taxes of Odoo: said, with its use
+        self.assertFalse(self._loaded('purchaseorder', '81'), load.error_messages)
+        said = load.error_messages.split('purchaseorder 81: ')[1].split('\n')[0]
+        self.assertIn('GST free', said)
+        self.assertIn('purchase', said)
+        Value.create({'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code',
+                      'source_value': 'GST free', 'target_model': 'account.tax', 'target_record_id': free_buy.id})
+        self._engine('load')
+        self.assertEqual(taxes(self._loaded('purchaseorder', '81')), free_buy)
+        self.assertEqual(taxes(self._loaded('estimate', '71')), free)
+
     def test_15_exchange_rates_activate_the_currencies_of_open_items_without_overwriting_rates(self):
         """Before 1.1.7 an open invoice in a currency not active in Odoo stopped the opening entry."""
         chf, jpy = self.env.ref('base.CHF'), self.env.ref('base.JPY')
