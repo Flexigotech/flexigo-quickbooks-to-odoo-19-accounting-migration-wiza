@@ -1,5 +1,14 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 19.0.1.1.10 (unreleased)
+- The employees of QuickBooks become employees of Odoo when Employees is installed (work email, phones, hourly cost;
+  archived when inactive or released; one with the same work email is used, not created twice).
+- The time activities of QuickBooks become timesheets when Timesheets is installed: day, description and hours, on a
+  project of their customer (or «QuickBooks time»), costed at the employee's hourly cost. A vendor's time goes to an
+  employee with the vendor's name.
+- Without Employees or Timesheets, the load log says once how many were not loaded; loading again after installing
+  them brings them. Loading again creates nothing twice.
+
 ## 19.0.1.1.9 (unreleased)
 - An estimate or purchase order line whose tax code has rates but became no tax of Odoo (a reverse charge,
   foreign or compound code, or Australia's 0 % GST-free and export, which are mapped by hand) is not loaded and
