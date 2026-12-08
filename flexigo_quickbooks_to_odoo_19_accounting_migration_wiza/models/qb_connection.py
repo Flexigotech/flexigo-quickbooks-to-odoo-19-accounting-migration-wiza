@@ -468,6 +468,12 @@ class QbConnection(models.Model):
                     self._qbo_get('reports/' + INVENTORY_REPORT, {'report_date': day})], None
         entity, where, _name, _code = QBO_ENTITIES[object_type]
         if where is None:   # the exchange rates at the cut-off date
+            # 1.1.8, R-k of equipo-marc (R1): Intuit keeps them for a company with multicurrency on; a Fault would fail
+            # the extraction of every company of one currency (Preferences.CurrencyPrefs.MultiCurrencyEnabled)
+            query = 'SELECT * FROM Preferences STARTPOSITION 1 MAXRESULTS %d' % QBO_PAGE
+            prefs = (self._qbo_get('query', {'query': query}).get('QueryResponse', {}).get('Preferences') or [{}])[0]
+            if (prefs.get('CurrencyPrefs') or {}).get('MultiCurrencyEnabled') is False:
+                return [], None
             where = "AsOfDate = '%s'" % fields.Date.to_string(fields.Date.context_today(self))
         query = 'SELECT * FROM %s%s STARTPOSITION %d MAXRESULTS %d' % (
             entity, where and ' WHERE ' + where, start, QBO_PAGE)
@@ -735,6 +741,28 @@ class QbConnection(models.Model):
     def _qb_code_tax(self, project, code_id, side):
         """The tax of Odoo a QuickBooks tax code became on that side (sale, purchase), or nothing."""
         return code_id and self._qb_linked(project, 'taxcode', '%s/%s' % (code_id, side))
+
+    def _qb_line_tax(self, project, row, code, side, product, partner):
+        """1.1.8, R-k of equipo-marc (I2): the taxes of a line of an estimate or purchase order. Its tax code's tax; in
+        the US edition (automated sales tax) the line only says TAX or NON, and the tax is the transaction's
+        (TxnTaxDetail.TxnTaxCodeRef, else the rate of a single TaxLine: Finance.xsd, TxnTaxDetail). A tax code that
+        became no tax of Odoo keeps the product's taxes (by the fiscal position of the partner): none would make the
+        total of Odoo lower than QuickBooks'. No tax code, or NON, is no tax, as in QuickBooks."""
+        tax = self._qb_code_tax(project, code, side)
+        if tax or not code or code == 'NON':
+            return tax
+        if code == 'TAX':
+            detail = row.get('TxnTaxDetail') or {}
+            tax = self._qb_code_tax(project, (detail.get('TxnTaxCodeRef') or {}).get('value'), side)
+            rates = {((line.get('TaxLineDetail') or {}).get('TaxRateRef') or {}).get('value')
+                     for line in detail.get('TaxLine') or []} - {None}
+            if not tax and len(rates) == 1:
+                tax = self._qb_linked(project, 'taxrate', '%s/%s' % (rates.pop(), side))
+            if tax:
+                return tax
+        company = project.company_id
+        taxes = (product.taxes_id if side == 'sale' else product.supplier_taxes_id)._filter_taxes_by_company(company)
+        return self.env['account.fiscal.position'].with_company(company)._get_fiscal_position(partner).map_tax(taxes)
 
     def _qb_load_tax_code(self, staging, row):
         """Cola 1112: a tax code is the taxes of Odoo of its sales and purchase rate lists. The mapping set of the
@@ -1023,7 +1051,7 @@ class QbConnection(models.Model):
     def _qb_load_order(self, staging, row):
         """Cola 1116: an open estimate or purchase order (QBO_ORDERS) in Odoo, with its customer or vendor, currency
         (activated if it was not; an estimate's by a pricelist in it), lines (an item's product, quantity, unit price
-        and the tax its tax code became, else none, as in QuickBooks; a description only line as a note; the lines of a
+        and its taxes: _qb_line_tax; a description only line as a note; the lines of a
         group; a discount line as the discount of every line) and memo. Closed, rejected or converted ones are left out.
         Loading again changes nothing: it may be confirmed or edited in Odoo."""
         project = staging.project_id
@@ -1066,7 +1094,8 @@ class QbConnection(models.Model):
                                       order=label, item=item.get('name') or item.get('value')))
                 qty = float(detail.get('Qty') or 1)
                 price = detail.get('UnitPrice')
-                tax = self._qb_code_tax(project, (detail.get('TaxCodeRef') or {}).get('value'), side)
+                tax = self._qb_line_tax(project, row, (detail.get('TaxCodeRef') or {}).get('value'), side, product,
+                                        partner)
                 vals = {'product_id': product.product_variant_id.id, 'name': line.get('Description') or product.name,
                         qty_field: qty, tax_field: [Command.set(tax.ids if tax else [])],
                         'price_unit': float(price) if price is not None else float(line.get('Amount') or 0) / qty}

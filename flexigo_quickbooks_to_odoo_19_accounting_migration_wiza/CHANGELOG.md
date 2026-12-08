@@ -1,6 +1,10 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
-## 17.0.1.1.7 (unreleased)
+## 17.0.1.1.8 (unreleased)
+- A US estimate or purchase order (automated sales tax: each line only says TAX or NON) keeps its sales tax: a taxable
+  line takes the tax the tax code of the transaction became (TxnTaxDetail), so its total is QuickBooks'. A line whose
+  tax code became no tax of Odoo keeps its product's taxes.
+- A QuickBooks Online company without multicurrency is not asked for exchange rates.
 - Open estimates (Pending or Accepted, not converted into an invoice) become quotations of Odoo, and open purchase
   orders become purchase orders: confirmed when nothing of them is billed yet, a request for quotation when part is.
   Each keeps its customer or vendor, currency, lines (product, quantity, unit price, discount, the tax its tax code
@@ -10,6 +14,9 @@
   is kept.
 - An open item in a currency that is not active in Odoo now activates it and goes into the opening entry. Before, it
   was left out with a warning.
+
+## 17.0.1.1.7
+- Free: the only payment is the FlexigoTech Cloud subscription.
 
 ## 17.0.1.1.6 (unreleased)
 - A US company with the chart of accounts Odoo gives it loads again: in Odoo 19 and 20 that is the chart us
