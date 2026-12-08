@@ -750,19 +750,23 @@ class QbConnection(models.Model):
         (an exempt customer) is no tax. No tax code, or NON, is no tax, as in QuickBooks. 1.1.9, R-k of equipo-marc
         (I3): any other code with rates on that side that became no tax of Odoo (reverse charge, foreign, compound,
         Australia's 0 % GST-free: mapped by hand) stops the order, said, as a product not loaded does; once mapped,
-        loading again brings it. A code with no rates on that side is no tax."""
+        loading again brings it. A code with no rates on that side is no tax. 1.1.10, R-k of equipo-marc (I4): the
+        error says the use (a code with rates on both sides is mapped for each use: _qb_load_tax_code); (m11) a TotalTax
+        of 0 is no tax also when TAX is mapped by hand."""
+        detail = row.get('TxnTaxDetail') or {}
+        if code == 'TAX' and detail.get('TotalTax') == 0:
+            return self.env['account.tax']
         tax = self._qb_code_tax(project, code, side)
         if tax or not code or code == 'NON':
             return tax
         if code != 'TAX':
             staged = self._qb_staged(project, 'taxcode', code)
             if (staged.get(QBO_TAX_SIDES[side][0]) or {}).get('TaxRateDetail'):
-                raise UserError(_('A line has the tax code %(code)s of QuickBooks Online, which became no tax of Odoo: '
-                                  'map it to a tax of Odoo in the mapping set of the project and load again.',
-                                  code=staged.get('Name') or code))
-            return tax
-        detail = row.get('TxnTaxDetail') or {}
-        if detail.get('TotalTax') == 0:
+                raise UserError(_('A line has the tax code %(code)s of QuickBooks Online, which became no %(use)s tax of '
+                                  'Odoo: map it to a %(use)s tax of Odoo (or one of no use, for both sides) in the '
+                                  'mapping set of the project, by its name or its Id %(id)s (one value for each use '
+                                  'if they differ), and load again.', code=staged.get('Name') or code,
+                                  use=_('sales') if side == 'sale' else _('purchase'), id=code))
             return tax
         tax = self._qb_code_tax(project, (detail.get('TxnTaxCodeRef') or {}).get('value'), side)
         rates = {((line.get('TaxLineDetail') or {}).get('TaxRateRef') or {}).get('value')
@@ -780,24 +784,34 @@ class QbConnection(models.Model):
         project wins (a Tax Code value whose source is its Id or name and whose target is a tax); else each rate is
         the tax of the company's localization with the same use and percentage, or a new one that posts to the
         account of its agency; several rates are a group. A code with no rates (the TAX and NON of the automated
-        sales tax of the US edition) is only mapped, as before."""
+        sales tax of the US edition) is only mapped, as before. 1.1.10, R-k of equipo-marc (I4): a tax is of one use,
+        so a code with rates on both sides may be mapped twice, once by its Id and once by its name (a mapping set maps
+        a value once), each side taking the mapped tax of its use or of no use; a side with no mapping of its use
+        becomes a tax by its rates when it can, else its lines say so (_qb_line_tax)."""
         project = staging.project_id
         company = project.company_id
         Tax = self.env['account.tax'].with_company(company)
         mapped = self.env['migration.mapping.value'].search([
             ('mapping_set_id', '=', project.mapping_set_id.id), ('category', '=', 'tax_code'),
-            ('target_model', '=', 'account.tax'), ('source_value', 'in', [row.get('Id'), row.get('Name')])], limit=1)
-        target = mapped.target_record_id and Tax.search([*Tax._check_company_domain(company),
-                                                         ('id', '=', mapped.target_record_id)])
-        if mapped.target_record_id and not target:
+            ('target_model', '=', 'account.tax'), ('source_value', 'in', [row.get('Id'), row.get('Name')])])
+        ids = set(mapped.mapped('target_record_id')) - {0, False}
+        targets = Tax.search([*Tax._check_company_domain(company), ('id', 'in', list(ids))])
+        if len(targets) < len(ids):
             raise UserError(_('The mapping points to a tax that is not of %s.', company.name))
         taxes = {}
         for side, (rates, _tracked, _account) in QBO_TAX_SIDES.items():
             details = (row.get(rates) or {}).get('TaxRateDetail') or []
-            if target and target.type_tax_use in (side, 'none'):
+            target = targets.filtered(lambda tax: tax.type_tax_use in (side, 'none'))[:1]
+            if target:
                 taxes[side] = target
-            elif details and not target:
+            elif details and not targets:
                 taxes[side] = self._qb_rates_tax(project, side, row, details)
+            elif details:
+                try:   # mapped for the other use only: this side by its rates if they are one tax, else its lines say so
+                    with self.env.cr.savepoint():
+                        taxes[side] = self._qb_rates_tax(project, side, row, details)
+                except UserError:
+                    pass
         if not taxes:
             return None
         for side, tax in taxes.items():
