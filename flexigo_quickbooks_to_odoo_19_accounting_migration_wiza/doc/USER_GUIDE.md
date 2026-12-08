@@ -22,16 +22,18 @@ The module provides the following capabilities:
 - 3. Product Objectives
 - 4. Full Functional Scope (no MVP, no phases)
 
-## Open documents and currencies (1.1.7)
+## Open documents and currencies (1.1.8)
 - Open estimates (Pending or Accepted in QuickBooks, not yet converted into an invoice) are loaded as quotations
   in Sales. Confirm them in Odoo when the customer orders.
 - Open purchase orders are loaded in Purchase. One with nothing billed yet is confirmed, so Odoo waits for the
   goods. One that is partly billed stays a request for quotation: check its quantities, then confirm it.
 - Closed, rejected or converted estimates and closed purchase orders stay in QuickBooks.
 - Each keeps its customer or vendor, currency, lines, discount, the tax its tax code became, and its memo.
+  In the US edition a taxable line (TAX) takes the tax of the document's sales tax code. A tax code that became no
+  tax of Odoo leaves the product's taxes on the line.
   A line of an item that was not loaded, or a purchase order line on an account with no item, is reported in the
   load log: create that document by hand.
-- The exchange rates of QuickBooks at the cut-off date become rates of your company. A currency used by an open
+- With multicurrency on in QuickBooks, its exchange rates at the cut-off date become rates of your company. A currency used by an open
   invoice, bill, credit note, estimate or purchase order is activated. A rate your company already has for that day
   is kept.
 - Loading again creates nothing twice and changes nothing you edited in Odoo.
