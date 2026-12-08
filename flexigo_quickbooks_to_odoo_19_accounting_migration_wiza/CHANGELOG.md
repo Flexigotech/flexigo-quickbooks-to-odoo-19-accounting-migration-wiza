@@ -1,5 +1,12 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 19.0.1.1.9 (unreleased)
+- An estimate or purchase order line whose tax code has rates but became no tax of Odoo (a reverse charge,
+  foreign or compound code, or Australia's 0 % GST-free and export, which are mapped by hand) is not loaded and
+  the load log says which code to map; once it is mapped, loading again brings it. In 1.1.8 the line took its
+  product's taxes, so the total was higher than QuickBooks'. A tax code with no rates on that side is no tax.
+- A US estimate or purchase order with no sales tax (TotalTax 0, an exempt customer) has no tax on its lines.
+
 ## 19.0.1.1.8 (unreleased)
 - A US estimate or purchase order (automated sales tax: each line only says TAX or NON) keeps its sales tax: a taxable
   line takes the tax the tax code of the transaction became (TxnTaxDetail), so its total is QuickBooks'. A line whose
