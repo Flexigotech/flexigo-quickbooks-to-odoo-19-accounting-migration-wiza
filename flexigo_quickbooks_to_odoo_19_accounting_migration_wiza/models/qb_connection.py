@@ -8,6 +8,9 @@ import os
 import requests
 import time as clock
 from datetime import datetime, time, timedelta
+from urllib.parse import urlparse
+
+from dateutil.relativedelta import relativedelta
 from odoo import Command, models, fields, api, _
 from odoo.exceptions import AccessError, RedirectWarning, UserError
 
@@ -66,6 +69,37 @@ QBO_ENTITIES = {
     # timesheets when Odoo has Timesheets (hr_timesheet); after the customers, whose projects they go on
     'timeactivity': ('TimeActivity', '', 'EmployeeRef', 'TxnDate'),
 }
+# Cola 1115, the history (off unless the connection asks for some months): the transactions of QuickBooks of the last N
+# months (TxnDate from that day on; Intuit's query has no OR, so the open invoices and bills are asked apart, as before)
+# become documents of Odoo IN DRAFT, which never post: their amounts are already in the Trial Balance of the opening entry
+# at the cut-off, and posting them would count them twice (account.move._post refuses it). Then the attachments
+# (Attachable: AttachableRef.EntityRef names the transaction) on their document. Finance.xsd of the Java SDK: Invoice,
+# SalesReceipt, Payment, Bill, Purchase, BillPayment, JournalEntry, Deposit, Transfer, Attachable (TempDownloadUri,
+# «can be directly downloaded by clients»); IntuitBaseTypes.xsd: AttachableRef, ReferenceType (value, name, type).
+HISTORY_SINCE = 'TxnDate'
+QBO_HISTORY = {
+    'history_invoice': ('Invoice', HISTORY_SINCE, 'CustomerRef', 'DocNumber'),
+    'salesreceipt': ('SalesReceipt', HISTORY_SINCE, 'CustomerRef', 'DocNumber'),
+    'payment': ('Payment', HISTORY_SINCE, 'CustomerRef', 'PaymentRefNum'),
+    'history_bill': ('Bill', HISTORY_SINCE, 'VendorRef', 'DocNumber'),
+    'purchase': ('Purchase', HISTORY_SINCE, 'EntityRef', 'DocNumber'),
+    'billpayment': ('BillPayment', HISTORY_SINCE, 'VendorRef', 'DocNumber'),
+    'journalentry': ('JournalEntry', HISTORY_SINCE, 'DocNumber', 'DocNumber'),
+    'deposit': ('Deposit', HISTORY_SINCE, 'DepositToAccountRef', 'DocNumber'),
+    'transfer': ('Transfer', HISTORY_SINCE, 'FromAccountRef', 'TxnDate'),
+    'attachable': ('Attachable', '', 'FileName', None),
+}
+# the documents with lines of items or accounts: (move type, partner type, its reference, tax side, item line)
+QBO_HISTORY_DOCUMENTS = {
+    'history_invoice': ('out_invoice', 'customer', 'CustomerRef', 'sale', 'SalesItemLineDetail'),
+    'salesreceipt': ('out_invoice', 'customer', 'CustomerRef', 'sale', 'SalesItemLineDetail'),
+    'history_bill': ('in_invoice', 'vendor', 'VendorRef', 'purchase', 'ItemBasedExpenseLineDetail'),
+    'purchase': ('in_invoice', None, 'EntityRef', 'purchase', 'ItemBasedExpenseLineDetail'),
+}
+# the EntityRef.type of an attachment → the history document it goes on
+QBO_HISTORY_TYPES = {QBO_HISTORY[key][0]: key for key in QBO_HISTORY if key != 'attachable'}
+# the hosts a TempDownloadUri (or the download endpoint) may send the file from: Intuit's storage
+QBO_FILE_HOSTS = ('.amazonaws.com', '.intuit.com')
 TRIAL_BALANCE = 'custom'
 # BW step 4b-2d: staged as 'custom' too, by its Header.ReportName (the reports of Intuit say it: QuickBooks-V3-DotNET-SDK,
 # Test/Intuit.Ipp.Test/SDKV3Test/Services/QBO/Reports.cs), the stock at the cut-off; and the location it comes from.
@@ -276,6 +310,13 @@ class QbConnection(models.Model):
         default=10,
         help='Maximum concurrent API requests (default ≤10 per Intuit limit)'
     )
+    # Cola 1115: off (0) as before; N brings the transactions of the last N months as draft documents and their files
+    history_months = fields.Integer(
+        string='Months of history', default=0,
+        help='0: only what is open at the cut-off (the opening entry). N: also the invoices, sales receipts, payments, '
+             'bills, expenses, bill payments, journal entries, deposits and transfers of QuickBooks of the last N '
+             'months, with their attachments, as draft documents for reference. They never post: their amounts are '
+             'already in the opening entry.')
     max_retries = fields.Integer(
         string='Max Retries',
         default=5,
@@ -446,7 +487,11 @@ class QbConnection(models.Model):
     def _migration_object_types(self):
         if self.connection_type == 'upload':
             return list(IIF_LISTS.values())
-        return [*QBO_ENTITIES, TRIAL_BALANCE]
+        return [*QBO_ENTITIES, *(QBO_HISTORY if self.history_months > 0 else ()), TRIAL_BALANCE]
+
+    def _qb_history_since(self):
+        """Cola 1115: the first day of the history, N months before today (the cut-off)."""
+        return fields.Date.to_string(fields.Date.context_today(self) - relativedelta(months=self.history_months))
 
     def _qbdt_records(self):
         """The lists of the uploaded QuickBooks Desktop export as QuickBooks Online payloads, and the other lists of the
@@ -483,7 +528,7 @@ class QbConnection(models.Model):
             # QuickBooks-V3-DotNET-SDK l.202-206 and l.248-255; ReportService.cs l.219)
             return [self._qbo_get('reports/TrialBalance', {'end_date': day}),
                     self._qbo_get('reports/' + INVENTORY_REPORT, {'report_date': day})], None
-        entity, where, _name, _code = QBO_ENTITIES[object_type]
+        entity, where, _name, _code = {**QBO_ENTITIES, **QBO_HISTORY}[object_type]
         if where is None:   # the exchange rates at the cut-off date
             # 1.1.8, R-k of equipo-marc (R1): Intuit keeps them for a company with multicurrency on; a Fault would fail
             # the extraction of every company of one currency (Preferences.CurrencyPrefs.MultiCurrencyEnabled)
@@ -492,6 +537,8 @@ class QbConnection(models.Model):
             if (prefs.get('CurrencyPrefs') or {}).get('MultiCurrencyEnabled') is False:
                 return [], None
             where = "AsOfDate = '%s'" % fields.Date.to_string(fields.Date.context_today(self))
+        elif where == HISTORY_SINCE:
+            where = "TxnDate >= '%s'" % self._qb_history_since()
         query = 'SELECT * FROM %s%s STARTPOSITION %d MAXRESULTS %d' % (
             entity, where and ' WHERE ' + where, start, QBO_PAGE)
         # Intuit leaves the entity out of QueryResponse when there are no rows
@@ -523,7 +570,7 @@ class QbConnection(models.Model):
             report = header.get('ReportName') or 'TrialBalance'
             return {'source_id': report, 'source_realm': self.realm_id, 'normalized_name': report,
                     'normalized_code': header.get('EndPeriod') or False, 'normalized_active': True}
-        _entity, _where, name_field, code_field = QBO_ENTITIES[object_type]
+        _entity, _where, name_field, code_field = {**QBO_ENTITIES, **QBO_HISTORY}[object_type]
         name = payload.get(name_field) or payload.get('Name') or payload.get('VendorRef')   # a vendor's time activity
         if isinstance(name, dict):   # the CustomerRef or VendorRef of an invoice or a bill
             name = name.get('name')
@@ -547,7 +594,8 @@ class QbConnection(models.Model):
                   'vendor': self._qb_load_partner, 'item': self._qb_load_item,
                   'exchangerate': self._qb_load_exchange_rate, 'estimate': self._qb_load_order,
                   'purchaseorder': self._qb_load_order, 'employee': self._qb_load_employee,
-                  'timeactivity': self._qb_load_time,
+                  'timeactivity': self._qb_load_time, 'attachable': self._qb_load_attachable,
+                  **dict.fromkeys(set(QBO_HISTORY) - {'attachable'}, self._qb_load_history),
                   TRIAL_BALANCE: self._qb_load_opening}.get(staging.object_type)
         return loader(staging, staging.raw_payload or {}) if loader else None
 
@@ -1097,42 +1145,8 @@ class QbConnection(models.Model):
                               currency=code))
         Order, Line = self.env[model].with_company(company), self.env[model + '.line']
         tax_field = next(name for name in ('tax_ids', 'tax_id', 'taxes_id') if name in Line._fields)
-        rows = []
-        for line in row.get('Line') or []:
-            rows += (line.get('GroupLineDetail') or {}).get('Line') or [line]
-        lines, discount = [], 0.0
-        for line in rows:
-            kind = line.get('DetailType')
-            detail = line.get(kind) or {}
-            if kind == detail_type:
-                item = detail.get('ItemRef') or {}
-                product = self._qb_linked(project, 'item', item.get('value'))
-                if not product:
-                    raise UserError(_('%(order)s has a line of %(item)s, which is not loaded as a product.',
-                                      order=label, item=item.get('name') or item.get('value')))
-                qty = float(detail.get('Qty') or 1)
-                price = detail.get('UnitPrice')
-                tax = self._qb_line_tax(project, row, (detail.get('TaxCodeRef') or {}).get('value'), side, product,
-                                        partner)
-                vals = {'product_id': product.product_variant_id.id, 'name': line.get('Description') or product.name,
-                        qty_field: qty, tax_field: [Command.set(tax.ids if tax else [])],
-                        'price_unit': float(price) if price is not None else float(line.get('Amount') or 0) / qty}
-                if model == 'purchase.order' and row.get('DueDate'):
-                    vals['date_planned'] = row['DueDate']
-                lines.append(vals)
-            elif kind == 'DescriptionOnly' and line.get('Description'):
-                lines.append({'display_type': 'line_note', 'name': line['Description']})
-            elif kind == 'DiscountLineDetail':
-                subtotal = sum(float(other.get('Amount') or 0) for other in rows if other.get('DetailType') == detail_type)
-                discount = float(detail.get('DiscountPercent') or 0) if detail.get('PercentBased') else (
-                    subtotal and 100 * float(line.get('Amount') or 0) / subtotal)
-            elif kind == 'AccountBasedExpenseLineDetail':
-                raise UserError(_('%(order)s has a line on an account, with no item: a purchase order of Odoo needs a '
-                                  'product on each line. Create it by hand.', order=label))
-            # SubTotalLineDetail: a total of the other lines
-        for vals in lines:
-            if discount and 'product_id' in vals:
-                vals['discount'] = discount
+        lines = self._qb_item_lines(project, label, row, side, detail_type, qty_field, tax_field,
+                                    partner=partner)
         vals = {'partner_id': partner.id, 'company_id': company.id, 'origin': label,
                 'order_line': [Command.create(line) for line in lines]}
         if row.get('TxnDate'):
@@ -1161,6 +1175,244 @@ class QbConnection(models.Model):
         if model == 'purchase.order' and not links:
             order.button_confirm()
         return self._qb_existing(staging, order)
+
+    def _qb_item_lines(self, project, label, row, side, detail_type, qty_field, tax_field, on_account=False,
+                       partner=None):
+        """The lines of an estimate, a purchase order or a history document (Finance.xsd Line): an item's product,
+        quantity, unit price and the tax its tax code became, else none, as in QuickBooks (with the partner of an
+        estimate or purchase order: _qb_line_tax, Cola 1116 b); a description only line as a
+        note; the lines of a group; a discount line as the discount of every line. A line on an account (a bill or an
+        expense) is a line of that account when on_account, else the document cannot have it."""
+        rows = []
+        for line in row.get('Line') or []:
+            rows += (line.get('GroupLineDetail') or {}).get('Line') or [line]
+        lines, discount = [], 0.0
+        for line in rows:
+            kind = line.get('DetailType')
+            detail = line.get(kind) or {}
+            tax = self._qb_code_tax(project, (detail.get('TaxCodeRef') or {}).get('value'), side)
+            if kind == detail_type:
+                item = detail.get('ItemRef') or {}
+                product = self._qb_linked(project, 'item', item.get('value'))
+                if not product and not on_account:
+                    raise UserError(_('%(order)s has a line of %(item)s, which is not loaded as a product.',
+                                      order=label, item=item.get('name') or item.get('value')))
+                if partner is not None:
+                    tax = self._qb_line_tax(project, row, (detail.get('TaxCodeRef') or {}).get('value'), side,
+                                            product, partner)
+                qty = float(detail.get('Qty') or 1)
+                price = detail.get('UnitPrice')
+                # a history document keeps a line of an item that is no product (the shipping of an invoice,
+                # ItemRef SHIPPING_ITEM_ID) as a line with no product, on the account of its journal
+                vals = {'name': line.get('Description') or (product.name if product else item.get('name') or label),
+                        qty_field: qty, tax_field: [Command.set(tax.ids if tax else [])],
+                        'price_unit': float(price) if price is not None else float(line.get('Amount') or 0) / qty}
+                if product:
+                    vals['product_id'] = product.product_variant_id.id
+                if qty_field == 'product_qty' and row.get('DueDate'):
+                    vals['date_planned'] = row['DueDate']
+                lines.append(vals)
+            elif kind == 'DescriptionOnly' and line.get('Description'):
+                lines.append({'display_type': 'line_note', 'name': line['Description']})
+            elif kind == 'DiscountLineDetail':
+                subtotal = sum(float(other.get('Amount') or 0) for other in rows if other.get('DetailType') == detail_type)
+                discount = float(detail.get('DiscountPercent') or 0) if detail.get('PercentBased') else (
+                    subtotal and 100 * float(line.get('Amount') or 0) / subtotal)
+            elif kind == 'AccountBasedExpenseLineDetail':
+                if not on_account:
+                    raise UserError(_('%(order)s has a line on an account, with no item: a purchase order of Odoo needs '
+                                      'a product on each line. Create it by hand.', order=label))
+                account = self._qb_history_account(project, detail.get('AccountRef'), label)
+                lines.append({'account_id': account.id, 'name': line.get('Description') or account.name,
+                              qty_field: 1.0, 'price_unit': float(line.get('Amount') or 0),
+                              tax_field: [Command.set(tax.ids if tax else [])]})
+            # SubTotalLineDetail: a total of the other lines
+        for vals in lines:
+            if discount and 'product_id' in vals:
+                vals['discount'] = discount
+        return lines
+
+    def _qb_history_account(self, project, ref, label):
+        """Cola 1115: the account of Odoo a QuickBooks account became, or a UserError that names it."""
+        account = self._qb_linked(project, 'account', (ref or {}).get('value'))
+        if not account:
+            raise UserError(_('%(document)s is on the account %(account)s, which is not loaded.', document=label,
+                              account=(ref or {}).get('name') or (ref or {}).get('value')))
+        return account
+
+    def _qb_history_partner(self, project, ref, partner_type=None):
+        """Cola 1115: the customer or vendor of Odoo of a reference (its type says which when partner_type does not)."""
+        ref = ref or {}
+        kinds = [partner_type] if partner_type else [{'Vendor': 'vendor', 'Customer': 'customer'}.get(ref.get('type'))]
+        return next(filter(None, (self._qb_linked(project, kind, ref.get('value')) for kind in kinds if kind)),
+                    self.env['res.partner'])
+
+    def _qb_default_account(self, project, field, value, label):
+        """Cola 1115: the account of QuickBooks QuickBooks itself takes when a transaction names none, in Odoo: Undeposited
+        Funds (AccountSubType UndepositedFunds) for a payment with no DepositToAccountRef and the payments a deposit
+        takes; the A/R or A/P account (AccountType) for one with no ARAccountRef or APAccountRef."""
+        staged = self.env['migration.staging.record'].search([('project_id', '=', project.id),
+                                                              ('object_type', '=', 'account')], order='id')
+        for staging in staged:
+            if (staging.raw_payload or {}).get(field) == value:
+                return self._qb_history_account(project, {'value': staging.source_id}, label)
+        raise UserError(_('%(document)s goes to the account %(account)s of QuickBooks, which is not loaded.',
+                          document=label, account=value))
+
+    def _qb_load_history(self, staging, row):
+        """Cola 1115: a transaction of QuickBooks of the history months is a DRAFT document of Odoo, which never posts
+        (account.move._post refuses it): its amounts are in the Trial Balance of the opening entry already, so nothing
+        is counted twice and the tie-out (posted lines only) does not move. Invoices and sales receipts are customer
+        invoices; bills and expenses (Purchase, a refund when Credit) vendor bills, with their lines; payments, bill
+        payments, journal entries, deposits and transfers are journal entries of their accounts. Each keeps its date,
+        currency, customer or vendor and memo. Loading again changes nothing."""
+        project = staging.project_id
+        linked = self._qb_linked(project, staging.object_type, staging.source_id)
+        if linked:
+            return self._qb_existing(staging, linked)
+        company = project.company_id
+        label = 'QuickBooks %s %s' % (QBO_HISTORY[staging.object_type][0], row.get('DocNumber') or staging.source_id)
+        code = (row.get('CurrencyRef') or {}).get('value') or company.currency_id.name
+        currency = self._qb_currency(code)
+        if not currency:
+            raise UserError(_('%(order)s is in %(currency)s, a currency Odoo does not have.', order=label,
+                              currency=code))
+        vals = {'company_id': company.id, 'ref': label, 'date': row.get('TxnDate') or False,
+                'currency_id': currency.id, 'narration': row.get('PrivateNote') or False}
+        document = QBO_HISTORY_DOCUMENTS.get(staging.object_type)
+        if document:
+            move_type, partner_type, partner_ref, side, detail_type = document
+            if staging.object_type == 'purchase' and row.get('Credit'):
+                move_type = 'in_refund'
+            vals.update(move_type=move_type, invoice_date=row.get('TxnDate') or False,
+                        invoice_date_due=row.get('DueDate') or False,
+                        partner_id=self._qb_history_partner(project, row.get(partner_ref), partner_type).id,
+                        invoice_line_ids=[Command.create(line) for line in self._qb_item_lines(
+                            project, label, row, side, detail_type, 'quantity', 'tax_ids', on_account=True)])
+            if not vals['invoice_date_due']:
+                del vals['invoice_date_due']
+            return 'account.move', vals
+        journal = self.env['account.journal'].search([('company_id', '=', company.id), ('type', '=', 'general')],
+                                                     limit=1)
+        lines = [{'account_id': account.id, 'partner_id': partner.id, 'name': label, 'amount': amount}
+                 for account, partner, amount in self._qb_history_entry(project, staging.object_type, row, label)]
+        rate = float(row.get('ExchangeRate') or 1) if currency != company.currency_id else 1.0
+        for line in lines:
+            amount = line.pop('amount')
+            line['balance'] = company.currency_id.round(amount * rate)
+            if currency != company.currency_id:
+                line.update(currency_id=currency.id, amount_currency=currency.round(amount))
+        rest = company.currency_id.round(sum(line['balance'] for line in lines))
+        if currency != company.currency_id and lines and abs(rest) <= 0.01 * len(lines):
+            # what the rounding to the company's currency leaves, on the last line: the entry adds up
+            lines[-1]['balance'] = company.currency_id.round(lines[-1]['balance'] - rest)
+        elif not company.currency_id.is_zero(rest):
+            raise UserError(_('%(document)s does not add up in Odoo (its debits and credits differ by %(amount)s): '
+                              'create it by hand.', document=label, amount=rest))
+        vals.update(move_type='entry', journal_id=journal.id, line_ids=[Command.create(line) for line in lines])
+        return 'account.move', vals
+
+    def _qb_history_entry(self, project, object_type, row, label):
+        """Cola 1115: (account, partner, amount: + debit, - credit) of a payment, bill payment, journal entry, deposit
+        or transfer of QuickBooks (Finance.xsd)."""
+        def UNDEPOSITED(project, label):
+            return self._qb_default_account(project, 'AccountSubType', 'UndepositedFunds', label)
+        total = float(row.get('TotalAmt') or row.get('Amount') or 0)
+        if object_type == 'payment':
+            partner = self._qb_history_partner(project, row.get('CustomerRef'), 'customer')
+            bank = (self._qb_history_account(project, row['DepositToAccountRef'], label)
+                    if row.get('DepositToAccountRef') else UNDEPOSITED(project, label))
+            receivable = (self._qb_history_account(project, row['ARAccountRef'], label) if row.get('ARAccountRef')
+                          else self._qb_default_account(project, 'AccountType', 'Accounts Receivable', label))
+            return [(bank, self.env['res.partner'], total), (receivable, partner, -total)]
+        if object_type == 'billpayment':
+            partner = self._qb_history_partner(project, row.get('VendorRef'), 'vendor')
+            paid_from = ((row.get('CheckPayment') or {}).get('BankAccountRef')
+                         or (row.get('CreditCardPayment') or {}).get('CCAccountRef'))
+            payable = (self._qb_history_account(project, row['APAccountRef'], label) if row.get('APAccountRef')
+                       else self._qb_default_account(project, 'AccountType', 'Accounts Payable', label))
+            return [(payable, partner, total),
+                    (self._qb_history_account(project, paid_from, label), self.env['res.partner'], -total)]
+        if object_type == 'transfer':
+            return [(self._qb_history_account(project, row.get('ToAccountRef'), label), self.env['res.partner'], total),
+                    (self._qb_history_account(project, row.get('FromAccountRef'), label), self.env['res.partner'],
+                     -total)]
+        lines = []
+        if object_type == 'journalentry':
+            for line in row.get('Line') or []:
+                detail = line.get('JournalEntryLineDetail')
+                if not detail:   # a DescriptionOnly line
+                    continue
+                entity = detail.get('Entity') or {}
+                partner = self._qb_history_partner(project, dict(entity.get('EntityRef') or {},
+                                                                 type=entity.get('Type')))
+                sign = 1 if detail.get('PostingType') == 'Debit' else -1
+                lines.append((self._qb_history_account(project, detail.get('AccountRef'), label), partner,
+                              sign * float(line.get('Amount') or 0)))
+            return lines
+        # a deposit: to its account, from the accounts of its lines (a payment deposited: Undeposited Funds) less the
+        # cash back (CashBackInfo)
+        lines.append((self._qb_history_account(project, row.get('DepositToAccountRef'), label), self.env['res.partner'],
+                      total))
+        for line in row.get('Line') or []:
+            detail = line.get('DepositLineDetail') or {}
+            account = (self._qb_history_account(project, detail['AccountRef'], label) if detail.get('AccountRef')
+                       else UNDEPOSITED(project, label))
+            lines.append((account, self._qb_history_partner(project, detail.get('Entity')),
+                          -float(line.get('Amount') or 0)))
+        cash_back = row.get('CashBack') or {}
+        if cash_back.get('Amount'):
+            lines.append((self._qb_history_account(project, cash_back.get('AccountRef'), label),
+                          self.env['res.partner'], float(cash_back['Amount'])))
+        return lines
+
+    def _qb_load_attachable(self, staging, row):
+        """Cola 1115: an attachment of QuickBooks (Attachable) on the history documents it names (AttachableRef): its
+        file (from its TempDownloadUri, or a new one from the download endpoint when it has expired) as an attachment of
+        each, or its note as a message. One on no loaded document is left out. Loading again changes nothing."""
+        project = staging.project_id
+        if self.env['migration.record.link'].search_count([('project_id', '=', project.id),
+                                                           ('object_type', '=', 'attachable'),
+                                                           ('source_id', '=', staging.source_id)]):
+            # loaded before: never made or downloaded again, not even when it was deleted in Odoo
+            linked = self._qb_linked(project, 'attachable', staging.source_id)
+            return self._qb_existing(staging, linked) if linked else None
+        targets = []
+        for ref in row.get('AttachableRef') or []:
+            entity = ref.get('EntityRef') or {}
+            object_type = QBO_HISTORY_TYPES.get(entity.get('type'))
+            record = object_type and self._qb_linked(project, object_type, entity.get('value'))
+            if record:
+                targets.append(record)
+        if not targets or not (row.get('FileName') or row.get('Note')):
+            return None
+        if not row.get('FileName'):
+            made = [record.message_post(body=row['Note']) for record in targets]
+        else:
+            data = self._qb_download(row)
+            # raw, not datas: Odoo 20 takes the bytes only as raw (ir_attachment.py _check_contents)
+            made = [self.env['ir.attachment'].create({
+                'name': row['FileName'], 'raw': data, 'res_model': record._name, 'res_id': record.id,
+                'mimetype': row.get('ContentType') or False, 'description': row.get('Note') or False})
+                for record in targets]
+        return self._qb_existing(staging, made[0])
+
+    def _qb_download(self, row):
+        """Cola 1115: the bytes of an attachment: its TempDownloadUri, and when that has expired (it lasts minutes) the
+        one GET v3/company/<realm>/download/<Id> answers (in text). Only from Intuit's storage, over HTTPS."""
+        url = row.get('TempDownloadUri')
+        for attempt in range(2):
+            if attempt:
+                response = self._qbo_send('GET', 'v3/company/%s/download/%s' % (self.realm_id, row.get('Id')),
+                                          headers={'Accept': 'text/plain'})
+                url = response.status_code == 200 and (response.text or '').strip()
+            parsed = urlparse(url or '')
+            if parsed.scheme == 'https' and (parsed.hostname or '').endswith(QBO_FILE_HOSTS):
+                response = requests.get(url, timeout=60, allow_redirects=False)
+                if response.status_code == 200:
+                    return response.content
+        raise UserError(_('The file %(file)s of QuickBooks could not be downloaded: load again.',
+                          file=row.get('FileName')))
 
     def _qb_not_installed(self, staging, message):
         """Cola 1119: the employees or time activities of QuickBooks with no app of Odoo to go to are said once, in the

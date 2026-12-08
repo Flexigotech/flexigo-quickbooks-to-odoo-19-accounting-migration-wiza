@@ -46,6 +46,7 @@
                             <field name="oauth_redirect_uri" widget="CopyClipboardChar"/>
                             <field name="realm_id" readonly="1"/>
                             <field name="minorversion"/>
+                            <field name="history_months"/>
                         </group>
                         <group invisible="connection_type != 'upload'">
                             <field name="qbdt_file" filename="qbdt_filename"/>
