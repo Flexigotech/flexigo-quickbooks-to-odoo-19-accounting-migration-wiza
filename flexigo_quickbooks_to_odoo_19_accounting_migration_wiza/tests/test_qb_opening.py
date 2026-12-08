@@ -482,6 +482,59 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(second.order_line[field], ca)
         self.assertEqual(totals(second), ['20.00', '1.65', '21.65'])
 
+    def test_24_a_tax_code_that_became_no_tax_stops_its_estimate(self):
+        """1.1.9, R-k of equipo-marc (I3): a line's tax code other than TAX that has rates on that side but became no
+        tax of Odoo (reverse charge, foreign, compound, Australia's 0 % GST-free: mapped by hand) stops its estimate,
+        said, as a product not loaded does. In 1.1.8 the line took its product's taxes: 22.00 in Odoo for 20.00 in
+        QuickBooks. Once the code is mapped, loading again brings the estimate with that tax. A code with no rates on
+        that side is no tax. (m7) A US estimate whose TxnTaxDetail.TotalTax is 0 (an exempt customer) has no tax."""
+        self._item()
+        country = self.env.ref('base.us')   # the company's country, as in test_23
+        self.env['account.tax.group'].create({'name': 'GST', 'company_id': self.company.id, 'country_id': country.id})
+        Tax = self.env['account.tax'].with_company(self.company)
+        gst, free = (Tax.create({'name': name, 'amount': amount, 'amount_type': 'percent', 'type_tax_use': 'sale',
+                                 'company_id': self.company.id, 'country_id': country.id})
+                     for name, amount in (('GST 10', 10), ('GST-free 0', 0)))
+        self.project.mapping_set_id = self.env['migration.mapping.set'].create({
+            'name': 'QB opening map', 'version': 'au', 'project_id': self.project.id})
+        Value = self.env['migration.mapping.value']
+        Value.create({'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code', 'source_value': '3',
+                      'target_model': 'account.tax', 'target_record_id': gst.id})
+        self.intuit['TaxRate'] = [{'Id': '50', 'Name': 'Reverse charge', 'RateValue': 10, 'AgencyRef': _ref('1', 'ATO'),
+                                   'SpecialTaxType': 'REVERSE_CHARGE', 'Active': True}]
+        self.intuit['TaxCode'] = [
+            {'Id': '3', 'Name': 'GST', 'Active': True},
+            {'Id': '5', 'Name': 'Reverse charge', 'Active': True, 'SalesTaxRateList': {'TaxRateDetail': [
+                {'TaxRateRef': _ref('50', 'Reverse charge'), 'TaxTypeApplicable': 'TaxOnAmount', 'TaxOrder': 0}]}},
+            {'Id': '6', 'Name': 'Out of scope', 'Active': True},
+            {'Id': 'TAX', 'Name': 'TAX', 'Active': True}]
+        self.intuit['Item'][0]['SalesTaxCodeRef'] = _ref('3', 'GST')   # the product's tax: GST 10
+
+        def estimate(number, code, detail=None):
+            line = self._sales_line(2, 10.0)
+            line['SalesItemLineDetail']['TaxCodeRef'] = _ref(code, code)
+            return dict({'Id': number, 'DocNumber': 'E-%s' % number, 'TxnStatus': 'Pending', 'Line': [line],
+                         'CustomerRef': _ref('1', "Amy's Bird Sanctuary"), 'TotalAmt': 20.0},
+                        **({'TxnTaxDetail': detail} if detail else {}))
+        self.intuit['Estimate'] = [estimate('61', '5'), estimate('62', '6'),
+                                   estimate('63', 'TAX', {'TxnTaxCodeRef': _ref('3', 'GST'), 'TotalTax': 0})]
+        load = self._load()
+        self.assertFalse(self._loaded('estimate', '61'), load.error_messages)
+        self.assertIn('estimate 61: ', load.error_messages)
+        self.assertIn('Reverse charge', load.error_messages.split('estimate 61: ')[1].split('\n')[0])
+        out, exempt = self._loaded('estimate', '62'), self._loaded('estimate', '63')
+        field = next(name for name in ('tax_ids', 'tax_id') if name in out.order_line._fields)
+        totals = lambda order: ['%.2f' % order[name] for name in ('amount_untaxed', 'amount_tax', 'amount_total')]
+        for order in (out, exempt):
+            self.assertEqual(order.order_line[field], Tax)
+            self.assertEqual(totals(order), ['20.00', '0.00', '20.00'])
+        Value.create({'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code', 'source_value': '5',
+                      'target_model': 'account.tax', 'target_record_id': free.id})
+        self._engine('load')
+        mapped = self._loaded('estimate', '61')
+        self.assertEqual(mapped.order_line[field], free)
+        self.assertEqual(totals(mapped), ['20.00', '0.00', '20.00'])
+
     def test_15_exchange_rates_activate_the_currencies_of_open_items_without_overwriting_rates(self):
         """Before 1.1.7 an open invoice in a currency not active in Odoo stopped the opening entry."""
         chf, jpy = self.env.ref('base.CHF'), self.env.ref('base.JPY')
