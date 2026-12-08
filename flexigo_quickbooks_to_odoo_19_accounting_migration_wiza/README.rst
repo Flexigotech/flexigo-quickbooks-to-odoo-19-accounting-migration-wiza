@@ -34,7 +34,10 @@ Lists to IIF Files): accounts, classes, customers and vendors (name, email and p
 the open items and the stock come only from QuickBooks Online; other lists and transactions in the file are not
 read.
 
-Old invoices, bills and payments are not imported: the history stays in QuickBooks.
+Old invoices, bills and payments are not imported by default. With **Months of history** on the connection, the
+transactions of the last months (invoices, sales receipts, payments, bills, expenses, bill payments, journal entries,
+deposits and transfers) and their attachments come as draft documents for reference: they cannot be posted, as their
+amounts are already in the opening entry.
 
 Requirements
 ============
