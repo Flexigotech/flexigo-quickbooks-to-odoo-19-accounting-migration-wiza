@@ -11,11 +11,19 @@ class MigrationStagingRecord(models.Model):
                                                   ('preferences', 'Preferences'), ('taxagency', 'TaxAgency'),
                                                   ('taxrate', 'TaxRate'), ('exchangerate', 'ExchangeRate'),
                                                   ('estimate', 'Estimate'), ('purchaseorder', 'PurchaseOrder'),
-                                                  ('timeactivity', 'TimeActivity')],
+                                                  ('timeactivity', 'TimeActivity'),
+                                                  # Cola 1115, the history (the base has payment, salesreceipt, deposit,
+                                                  # transfer and attachable; invoice and bill are the open ones)
+                                                  ('history_invoice', 'Invoice (history)'),
+                                                  ('history_bill', 'Bill (history)'), ('purchase', 'Purchase'),
+                                                  ('billpayment', 'BillPayment'), ('journalentry', 'JournalEntry')],
                                    ondelete={'creditmemo': 'cascade', 'vendorcredit': 'cascade',
                                              'preferences': 'cascade', 'taxagency': 'cascade', 'taxrate': 'cascade',
                                              'exchangerate': 'cascade', 'estimate': 'cascade',
-                                             'purchaseorder': 'cascade', 'timeactivity': 'cascade'})
+                                             'purchaseorder': 'cascade', 'timeactivity': 'cascade',
+                                             'history_invoice': 'cascade', 'history_bill': 'cascade',
+                                             'purchase': 'cascade', 'billpayment': 'cascade',
+                                             'journalentry': 'cascade'})
 
 
 class MigrationReconciliation(models.Model):
