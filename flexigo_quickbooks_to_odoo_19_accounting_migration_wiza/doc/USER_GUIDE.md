@@ -49,6 +49,17 @@ The module provides the following capabilities:
   Install the app and load again: they come then.
 - QuickBooks' billable status and hourly rate are not carried: a timesheet of Odoo is billed from a sales order.
 
+## History of the last months (1.1.9)
+- Off by default. On the QuickBooks connection, «Months of history» says how many months back to bring (0: none).
+- With N months, Extract also reads the invoices, sales receipts, payments, bills, expenses, bill payments, journal
+  entries, deposits and transfers dated in the last N months, and the attachments of QuickBooks. Load makes them draft
+  documents of Odoo: customer invoices, vendor bills (or refunds) with their lines, and journal entries of their
+  accounts, each with its customer or vendor, date, currency and memo, and its attachments (a note as a message).
+- They are for reference and stay drafts: Odoo refuses to post them. Their amounts are already in the opening entry
+  at the cut-off date, so your balances and the reconciliation are the same with or without history.
+- An attachment on a customer, vendor or item, or on a transaction older than the months asked for, is not loaded.
+- Loading again creates nothing twice and downloads no file again.
+
 ## Support
 90 days of free support are included with your purchase.
 Email comercial@flexigotech.com with your Odoo version and a short description — response within 1 business day.
