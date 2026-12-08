@@ -34,8 +34,8 @@ def _queried(rows, where):
 
 
 TYPES = ['companyinfo', 'preferences', 'account', 'taxagency', 'taxrate', 'taxcode', 'term', 'class', 'location',
-         'customer', 'vendor', 'item', 'exchangerate', 'invoice', 'creditmemo',
-         'bill', 'vendorcredit', 'estimate', 'purchaseorder', 'custom']
+         'customer', 'vendor', 'employee', 'item', 'exchangerate', 'invoice', 'creditmemo',
+         'bill', 'vendorcredit', 'estimate', 'purchaseorder', 'timeactivity', 'custom']
 QUERIES = [
     "SELECT * FROM CompanyInfo STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Preferences STARTPOSITION 1 MAXRESULTS 1000",
@@ -49,6 +49,8 @@ QUERIES = [
     "SELECT * FROM Customer WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Customer WHERE Active IN (true, false) STARTPOSITION 1001 MAXRESULTS 1000",
     "SELECT * FROM Vendor WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
+    # Cola 1119: the employees, inactive too (Employee is a list entity: IntuitNamesTypes.xsd)
+    "SELECT * FROM Employee WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Item WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     # Cola 1116: the rates at the cut-off date (today), as the Trial Balance; 1.1.8 (R1 of equipo-marc): only for a
     # company with multicurrency on (Preferences.CurrencyPrefs.MultiCurrencyEnabled, Finance.xsd), asked first
@@ -62,11 +64,13 @@ QUERIES = [
     # every estimate and purchase order: only the open ones are loaded (TxnStatus, POStatus)
     "SELECT * FROM Estimate STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM PurchaseOrder STARTPOSITION 1 MAXRESULTS 1000",
+    # Cola 1119: every time activity (the hours of the employees and vendors)
+    "SELECT * FROM TimeActivity STARTPOSITION 1 MAXRESULTS 1000",
 ]
 COUNTS = {'companyinfo': 1, 'preferences': 1, 'account': 1, 'taxagency': 1, 'taxrate': 1, 'taxcode': 1, 'class': 1,
           'location': 1, 'customer': 1001, 'vendor': 1, 'item': 1, 'invoice': 1,
           'creditmemo': 1, 'bill': 1, 'vendorcredit': 1, 'exchangerate': 1, 'estimate': 1, 'purchaseorder': 1,
-          'custom': 2}
+          'employee': 1, 'timeactivity': 1, 'custom': 2}
 
 
 def _trial_balance(end_date):
@@ -142,6 +146,11 @@ class TestQbExtract(RelayStandIn, TransactionCase):
                           'CustomerRef': {'value': '1', 'name': 'Customer 1'}}],
             'PurchaseOrder': [{'Id': '61', 'DocNumber': 'PO-61', 'POStatus': 'Open',
                                'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"}}],
+            # Cola 1119 (IntuitNamesTypes.xsd, Employee; Finance.xsd, TimeActivity)
+            'Employee': [{'Id': '55', 'DisplayName': 'Emily Platt', 'GivenName': 'Emily', 'FamilyName': 'Platt',
+                          'Active': True}],
+            'TimeActivity': [{'Id': '1', 'TxnDate': '2026-11-30', 'NameOf': 'Employee',
+                              'EmployeeRef': {'value': '55', 'name': 'Emily Platt'}, 'Hours': 2, 'Minutes': 30}],
         }
 
     def _intuit(self, module, platform, method, path, **kwargs):
@@ -312,6 +321,12 @@ class TestQbExtract(RelayStandIn, TransactionCase):
             'vendorcredit': ({'Id': '170', 'DocNumber': 'VC-3', 'Balance': 8.09,
                               'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"}}, "Bob's Burger Joint", 'VC-3',
                              True),
+            # Cola 1119: an employee by its DisplayName and EmployeeNumber; a time activity by whose time it is
+            'employee': ({'Id': '55', 'DisplayName': 'Emily Platt', 'EmployeeNumber': 'E-7', 'Active': False},
+                         'Emily Platt', 'E-7', False),
+            'timeactivity': ({'Id': '1', 'TxnDate': '2026-11-30', 'NameOf': 'Vendor',
+                              'VendorRef': {'value': '56', 'name': "Bob's Burger Joint"}}, "Bob's Burger Joint",
+                             '2026-11-30', True),
         }
         for object_type, (payload, name, code, active) in cases.items():
             with self.subTest(object_type=object_type):
@@ -343,7 +358,8 @@ class TestQbExtract(RelayStandIn, TransactionCase):
         """Cola 1416: what was made inactive in QuickBooks is still referenced by the Trial Balance and the open items
         (Intuit keeps the references), so it is extracted, inactive, like the rest. A tax code is only mapped, never
         loaded: an inactive one is not asked for."""
-        for entity in ('Account', 'TaxCode', 'Term', 'Class', 'Department', 'Customer', 'Vendor', 'Item'):
+        for entity in ('Account', 'TaxCode', 'Term', 'Class', 'Department', 'Customer', 'Vendor', 'Item',
+                       'Employee'):   # Cola 1119: and the employees
             self.intuit[entity] = [*self.intuit[entity][:1], {
                 'Id': '9%d' % len(entity), 'Name': 'Old %s' % entity, 'DisplayName': 'Old %s' % entity,
                 'FullyQualifiedName': 'Old %s' % entity, 'DueDays': 30, 'Active': False}]
@@ -353,7 +369,7 @@ class TestQbExtract(RelayStandIn, TransactionCase):
         inactive = self._staged().filtered(lambda s: not s.normalized_active)
         self.assertEqual(sorted((s.object_type, s.normalized_name) for s in inactive), [
             ('account', 'Old Account'), ('class', 'Old Class'), ('customer', 'Old Customer'),
-            ('item', 'Old Item'), ('location', 'Old Department'), ('term', 'Old Term'), ('vendor', 'Old Vendor')])
+            ('employee', 'Old Employee'), ('item', 'Old Item'), ('location', 'Old Department'), ('term', 'Old Term'), ('vendor', 'Old Vendor')])
 
     def test_09_another_intuit_app_or_the_sandbox_on_a_saved_cloud_connection_needs_a_new_connection(self):
         connection = self._new(fgt_consent=True, fgt_client_secret='the-secret')
