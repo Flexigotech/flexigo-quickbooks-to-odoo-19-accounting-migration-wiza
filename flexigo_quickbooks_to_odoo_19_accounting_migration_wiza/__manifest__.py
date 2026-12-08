@@ -4,7 +4,7 @@
     'images': ["static/description/fgt/cover.gif"],
     'support': 'comercial@flexigobe.com',
     'name': 'QuickBooks Migration Odoo',
-    'version': '20.0.1.1.7',
+    'version': '20.0.1.1.8',
     'category': 'Accounting/Data Migration',
     'license': 'OPL-1',
     'price': 9.0,
