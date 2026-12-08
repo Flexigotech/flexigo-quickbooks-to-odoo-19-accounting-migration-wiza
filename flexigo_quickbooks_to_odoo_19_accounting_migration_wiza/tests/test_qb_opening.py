@@ -434,6 +434,54 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(self._orders('purchase.order'), orders)
         self.assertEqual(confirmed.state, 'purchase')
 
+    def test_23_a_us_estimate_keeps_its_sales_tax(self):
+        """1.1.8, R-k of equipo-marc (I2): in the US edition (automated sales tax) a line's TaxCodeRef is only TAX or
+        NON, and the tax code of the rate is the estimate's TxnTaxDetail.TxnTaxCodeRef (Finance.xsd, TxnTaxDetail).
+        Before, a taxable line came with no tax at all, not even its product's: 20.00 in Odoo, 21.65 in QuickBooks.
+        A TxnTaxCodeRef that became no tax of Odoo keeps the product's taxes; a NON line has none."""
+        self._item()
+        us = self.env.ref('base.us')
+        self.env['account.tax.group'].create({'name': 'Sales tax', 'company_id': self.company.id, 'country_id': us.id})
+        Tax = self.env['account.tax'].with_company(self.company)
+        ca, city = (Tax.create({'name': name, 'amount': amount, 'amount_type': 'percent', 'type_tax_use': 'sale',
+                                'company_id': self.company.id, 'country_id': us.id})
+                    for name, amount in (('CA 8.25', 8.25), ('City 10', 10)))
+        self.project.mapping_set_id = self.env['migration.mapping.set'].create({
+            'name': 'QB opening map', 'version': 'us', 'project_id': self.project.id})
+        for code, tax in (('3', ca), ('4', city)):
+            self.env['migration.mapping.value'].create({
+                'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code', 'source_value': code,
+                'target_model': 'account.tax', 'target_record_id': tax.id})
+        self.intuit['TaxCode'] = [{'Id': 'TAX', 'Name': 'TAX', 'Active': True},
+                                  {'Id': 'NON', 'Name': 'NON', 'Active': True},
+                                  {'Id': '3', 'Name': 'California', 'Active': True},
+                                  {'Id': '4', 'Name': 'City', 'Active': True}]
+        self.intuit['Item'][0]['SalesTaxCodeRef'] = _ref('3', 'California')   # the product's tax: CA 8.25
+
+        def taxed(qty, price, code):
+            vals = self._sales_line(qty, price)
+            vals['SalesItemLineDetail']['TaxCodeRef'] = _ref(code, code)
+            return vals
+        self.intuit['Estimate'] = [
+            {'Id': '51', 'DocNumber': 'E-51', 'TxnStatus': 'Pending', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'Line': [taxed(2, 10.0, 'TAX'), taxed(1, 5.0, 'NON')], 'TotalAmt': 27.0,
+             'TxnTaxDetail': {'TxnTaxCodeRef': _ref('4', 'City'), 'TotalTax': 2.0}},
+            # the probe of equipo-marc: a rate of a tax code that became no tax of Odoo (not extracted)
+            {'Id': '52', 'DocNumber': 'E-52', 'TxnStatus': 'Pending', 'CustomerRef': _ref('1', "Amy's Bird Sanctuary"),
+             'Line': [taxed(2, 10.0, 'TAX')], 'TotalAmt': 21.65,
+             'TxnTaxDetail': {'TxnTaxCodeRef': _ref('9', 'Nevada'), 'TotalTax': 1.65}},
+        ]
+        load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        self.assertEqual(self._loaded('item', '11').taxes_id, ca)
+        first, second = self._loaded('estimate', '51'), self._loaded('estimate', '52')
+        field = next(name for name in ('tax_ids', 'tax_id') if name in first.order_line._fields)
+        self.assertEqual([line[field] for line in first.order_line], [city, Tax])
+        totals = lambda order: ['%.2f' % order[name] for name in ('amount_untaxed', 'amount_tax', 'amount_total')]
+        self.assertEqual(totals(first), ['25.00', '2.00', '27.00'])
+        self.assertEqual(second.order_line[field], ca)
+        self.assertEqual(totals(second), ['20.00', '1.65', '21.65'])
+
     def test_15_exchange_rates_activate_the_currencies_of_open_items_without_overwriting_rates(self):
         """Before 1.1.7 an open invoice in a currency not active in Odoo stopped the opening entry."""
         chf, jpy = self.env.ref('base.CHF'), self.env.ref('base.JPY')
