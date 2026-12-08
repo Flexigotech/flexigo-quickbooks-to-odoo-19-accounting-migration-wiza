@@ -737,21 +737,32 @@ class QbConnection(models.Model):
     def _qb_line_tax(self, project, row, code, side, product, partner):
         """1.1.8, R-k of equipo-marc (I2): the taxes of a line of an estimate or purchase order. Its tax code's tax; in
         the US edition (automated sales tax) the line only says TAX or NON, and the tax is the transaction's
-        (TxnTaxDetail.TxnTaxCodeRef, else the rate of a single TaxLine: Finance.xsd, TxnTaxDetail). A tax code that
-        became no tax of Odoo keeps the product's taxes (by the fiscal position of the partner): none would make the
-        total of Odoo lower than QuickBooks'. No tax code, or NON, is no tax, as in QuickBooks."""
+        (TxnTaxDetail.TxnTaxCodeRef, else the rate of a single TaxLine: Finance.xsd, TxnTaxDetail); a US tax that
+        became no tax of Odoo keeps the product's taxes (by the fiscal position of the partner), and a TotalTax of 0
+        (an exempt customer) is no tax. No tax code, or NON, is no tax, as in QuickBooks. 1.1.9, R-k of equipo-marc
+        (I3): any other code with rates on that side that became no tax of Odoo (reverse charge, foreign, compound,
+        Australia's 0 % GST-free: mapped by hand) stops the order, said, as a product not loaded does; once mapped,
+        loading again brings it. A code with no rates on that side is no tax."""
         tax = self._qb_code_tax(project, code, side)
         if tax or not code or code == 'NON':
             return tax
-        if code == 'TAX':
-            detail = row.get('TxnTaxDetail') or {}
-            tax = self._qb_code_tax(project, (detail.get('TxnTaxCodeRef') or {}).get('value'), side)
-            rates = {((line.get('TaxLineDetail') or {}).get('TaxRateRef') or {}).get('value')
-                     for line in detail.get('TaxLine') or []} - {None}
-            if not tax and len(rates) == 1:
-                tax = self._qb_linked(project, 'taxrate', '%s/%s' % (rates.pop(), side))
-            if tax:
-                return tax
+        if code != 'TAX':
+            staged = self._qb_staged(project, 'taxcode', code)
+            if (staged.get(QBO_TAX_SIDES[side][0]) or {}).get('TaxRateDetail'):
+                raise UserError(_('A line has the tax code %(code)s of QuickBooks Online, which became no tax of Odoo: '
+                                  'map it to a tax of Odoo in the mapping set of the project and load again.',
+                                  code=staged.get('Name') or code))
+            return tax
+        detail = row.get('TxnTaxDetail') or {}
+        if detail.get('TotalTax') == 0:
+            return tax
+        tax = self._qb_code_tax(project, (detail.get('TxnTaxCodeRef') or {}).get('value'), side)
+        rates = {((line.get('TaxLineDetail') or {}).get('TaxRateRef') or {}).get('value')
+                 for line in detail.get('TaxLine') or []} - {None}
+        if not tax and len(rates) == 1:
+            tax = self._qb_linked(project, 'taxrate', '%s/%s' % (rates.pop(), side))
+        if tax:
+            return tax
         company = project.company_id
         taxes = (product.taxes_id if side == 'sale' else product.supplier_taxes_id)._filter_taxes_by_company(company)
         return self.env['account.fiscal.position'].with_company(company)._get_fiscal_position(partner).map_tax(taxes)
