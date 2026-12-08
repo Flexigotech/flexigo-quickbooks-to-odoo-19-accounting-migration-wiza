@@ -7,7 +7,8 @@ be matched with payments in Odoo and no invoice is created (its taxes and income
 open items do not cover is not hidden: it stays on the account with no partner and the A/R or A/P tie-out shows it.
 Then Odoo's balance at the end date against QuickBooks', account by account, in migration.reconciliation: what does not
 match (0.01) blocks «reconciled». Staged by the real extraction and loaded by the real engine (migration.run)."""
-from unittest.mock import patch
+from datetime import timedelta
+from unittest.mock import MagicMock, patch
 
 from odoo import Command, fields
 from odoo.exceptions import UserError
@@ -18,6 +19,7 @@ from .test_fgt_cloud import RelayStandIn, _response
 from .test_qb_extract import QUERY, _inventory_valuation, _queried
 
 CUTOFF = '2026-10-31'
+HTTP_GET = 'odoo.addons.flexigo_quickbooks_to_odoo_19_accounting_migration_wiza.models.qb_connection.requests.get'
 
 
 def _ref(value, name):
@@ -84,6 +86,7 @@ class TestQbOpening(RelayStandIn, TransactionCase):
             'CreditMemo': [], 'VendorCredit': [],   # test_08
         }
         self.inventory = []   # the rows of the Inventory Valuation Summary: test_qb_stock
+        self.downloads = {}   # Cola 1115: Attachable Id -> the URL the download endpoint answers
         # debit 1000 + 420 + 200 = credit 108.09 + 911.91 + 600 = 1620
         self.trial_balance = [_row('33', 'Checking', '1000.00'), _row('84', 'Accounts Receivable (A/R)', '420.00'),
                               _row('60', 'Rent', '200.00'), _row('91', 'Accounts Payable (A/P)', credit='108.09'),
@@ -91,7 +94,7 @@ class TestQbOpening(RelayStandIn, TransactionCase):
 
     def _intuit(self, module, platform, method, path, **kwargs):
         """Intuit behind the relay: one short page per entity, and the report at its end date (Header.EndPeriod)."""
-        params = kwargs['params']
+        params = kwargs.get('params') or {}
         if path.endswith('/reports/TrialBalance'):
             total = {'Summary': {'ColData': [{'value': 'TOTAL'}, {'value': ''}, {'value': ''}]}, 'type': 'Section',
                      'group': 'GrandTotal'}
@@ -102,8 +105,16 @@ class TestQbOpening(RelayStandIn, TransactionCase):
                 'Rows': {'Row': [*self.trial_balance, total]}})
         if path.endswith('/reports/InventoryValuationSummary'):
             return _response(200, _inventory_valuation(CUTOFF, self.inventory))
+        if '/download/' in path:   # Cola 1115: a new TempDownloadUri of an attachment, in text
+            response = _response(200)
+            response.text = self.downloads.get(path.rsplit('/', 1)[1], '')
+            return response
         entity, where, start, _size = QUERY.fullmatch(params['query']).groups()
         rows = _queried(self.intuit.get(entity, []), where) if start == '1' else []
+        if where and where.startswith('TxnDate >= '):   # Cola 1115: the history months
+            rows = [row for row in rows if row.get('TxnDate', '') >= where.split("'")[1]]
+        elif where == "Balance > '0'":
+            rows = [row for row in rows if float(row.get('Balance') or 0) > 0]
         return _response(200, {'QueryResponse': {entity: rows} if rows else {}})
 
     def _moves(self):
@@ -608,3 +619,195 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(self._loaded('employee', '55').name, 'Emily Platt')
         self.assertFalse(self.env['migration.record.link'].search_count([
             ('project_id', '=', self.project.id), ('object_type', '=', 'timeactivity')]))
+
+    # Cola 1115: the history months (Finance.xsd: Invoice, SalesReceipt, Payment, Bill, Purchase, BillPayment,
+    # JournalEntry, Deposit, Transfer, Attachable; IntuitBaseTypes.xsd: AttachableRef, ReferenceType value/name/type)
+    def _history(self):
+        self._item()
+        Account = self.env['account.account'].with_company(self.company)
+        Account.create({'name': 'QB1499', 'code': 'QB1499', 'account_type': 'asset_current',   # Undeposited Funds
+                        'company_id': self.company.id})
+        self.intuit['Account'].append({'Id': '35', 'Name': 'Undeposited Funds', 'FullyQualifiedName': 'Undeposited Funds',
+                                       'AcctNum': 'QB1499', 'AccountType': 'Other Current Asset',
+                                       'AccountSubType': 'UndepositedFunds', 'Active': True})
+        # the journals a company with a chart has (the product's account, else the journal's, goes on a line of an item)
+        for kind, code, account in (('sale', 'QBINV', 'QB4000'), ('purchase', 'QBBIL', 'QB6000')):
+            self.env['account.journal'].create({'name': code, 'code': code, 'type': kind, 'company_id': self.company.id,
+                                                'default_account_id': self.accounts[account].id})
+        today = fields.Date.context_today(self.connection)
+        day = fields.Date.to_string(today - timedelta(days=20))
+        old = fields.Date.to_string(today - timedelta(days=500))
+        amy, bob = _ref('1', "Amy's Bird Sanctuary"), _ref('56', "Bob's Burger Joint")
+        rent = {'DetailType': 'AccountBasedExpenseLineDetail', 'Amount': 50.0, 'Description': 'November rent',
+                'AccountBasedExpenseLineDetail': {'AccountRef': _ref('60', 'Rent')}}
+        self.intuit['Invoice'] += [
+            {'Id': '201', 'DocNumber': '1001', 'TxnDate': day, 'DueDate': day, 'CustomerRef': amy, 'Balance': 0,
+             'TotalAmt': 20.0, 'PrivateNote': 'Paid at the door',
+             'Line': [self._sales_line(2, 10.0), {'DetailType': 'DescriptionOnly', 'Description': 'Thanks'},
+                      {'DetailType': 'SubTotalLineDetail', 'Amount': 20.0, 'SubTotalLineDetail': {}}]},
+            {'Id': '202', 'DocNumber': '0900', 'TxnDate': old, 'CustomerRef': amy, 'Balance': 0, 'TotalAmt': 10.0,
+             'Line': [self._sales_line(1, 10.0)]}]
+        # with its shipping: Intuit's ItemRef SHIPPING_ITEM_ID is no item of the list
+        self.intuit['SalesReceipt'] = [{'Id': '301', 'DocNumber': 'SR-1', 'TxnDate': day, 'CustomerRef': amy,
+                                        'Line': [self._sales_line(1, 10.0), {
+                                            'DetailType': 'SalesItemLineDetail', 'Amount': 5.0, 'SalesItemLineDetail': {
+                                                'ItemRef': _ref('SHIPPING_ITEM_ID', 'Shipping')}}]}]
+        self.intuit['Payment'] = [
+            {'Id': '401', 'TxnDate': day, 'CustomerRef': amy, 'TotalAmt': 20.0, 'DepositToAccountRef': _ref('33', 'Checking'),
+             'Line': [{'Amount': 20.0, 'LinkedTxn': [{'TxnId': '201', 'TxnType': 'Invoice'}]}]},
+            {'Id': '402', 'TxnDate': day, 'CustomerRef': amy, 'TotalAmt': 25.0}]   # to Undeposited Funds
+        self.intuit['Bill'] += [{'Id': '501', 'DocNumber': 'B-80', 'TxnDate': day, 'VendorRef': bob, 'Balance': 0,
+                                 'TotalAmt': 50.0, 'Line': [rent]}]
+        self.intuit['Purchase'] = [
+            {'Id': '601', 'TxnDate': day, 'PaymentType': 'Cash', 'AccountRef': _ref('33', 'Checking'),
+             'EntityRef': dict(bob, type='Vendor'), 'TotalAmt': 30.0, 'Line': [dict(rent, Amount=30.0)]},
+            {'Id': '602', 'TxnDate': day, 'PaymentType': 'CreditCard', 'Credit': True, 'AccountRef': _ref('33', 'Checking'),
+             'EntityRef': dict(bob, type='Vendor'), 'TotalAmt': 5.0, 'Line': [dict(rent, Amount=5.0)]}]
+        self.intuit['BillPayment'] = [{'Id': '701', 'TxnDate': day, 'VendorRef': bob, 'PayType': 'Check',
+                                       'CheckPayment': {'BankAccountRef': _ref('33', 'Checking')}, 'TotalAmt': 50.0,
+                                       'APAccountRef': _ref('91', 'Accounts Payable (A/P)')}]
+        self.intuit['JournalEntry'] = [{'Id': '801', 'DocNumber': 'JE-1', 'TxnDate': day, 'Line': [
+            {'Amount': 15.0, 'DetailType': 'JournalEntryLineDetail', 'JournalEntryLineDetail': {
+                'PostingType': 'Debit', 'AccountRef': _ref('60', 'Rent')}},
+            {'Amount': 15.0, 'DetailType': 'JournalEntryLineDetail', 'JournalEntryLineDetail': {
+                'PostingType': 'Credit', 'AccountRef': _ref('84', 'Accounts Receivable (A/R)'),
+                'Entity': {'Type': 'Customer', 'EntityRef': amy}}}]}]
+        self.intuit['Deposit'] = [{'Id': '901', 'TxnDate': day, 'DepositToAccountRef': _ref('33', 'Checking'),
+                                   'TotalAmt': 28.0, 'CashBack': {'AccountRef': _ref('60', 'Rent'), 'Amount': 2.0},
+                                   'Line': [{'Amount': 25.0, 'LinkedTxn': [{'TxnId': '402', 'TxnType': 'Payment'}]},
+                                            {'Amount': 5.0, 'DetailType': 'DepositLineDetail', 'DepositLineDetail': {
+                                                'AccountRef': _ref('79', 'Sales'), 'Entity': dict(amy, type='Customer')}}]}]
+        self.intuit['Transfer'] = [{'Id': '1001', 'TxnDate': day, 'Amount': 100.0,
+                                    'FromAccountRef': _ref('33', 'Checking'), 'ToAccountRef': _ref('35', 'Undeposited Funds')}]
+        s3 = 'https://intuit-qbo-prod-30.s3.amazonaws.com/9130/attachments/'
+        self.intuit['Attachable'] = [
+            {'Id': '1101', 'FileName': 'receipt.pdf', 'ContentType': 'application/pdf', 'TempDownloadUri': s3 + 'r1',
+             'AttachableRef': [{'EntityRef': {'type': 'Invoice', 'value': '201'}},
+                               {'EntityRef': {'type': 'Bill', 'value': '501'}}]},
+            {'Id': '1102', 'Note': 'Paid in cash', 'AttachableRef': [{'EntityRef': {'type': 'Purchase', 'value': '601'}}]},
+            # its TempDownloadUri has expired: the download endpoint gives a new one
+            {'Id': '1103', 'FileName': 'slip.png', 'ContentType': 'image/png', 'TempDownloadUri': s3 + 'expired',
+             'AttachableRef': [{'EntityRef': {'type': 'Deposit', 'value': '901'}}]},
+            # on a customer, not a document of the history: left out
+            {'Id': '1104', 'FileName': 'w9.pdf', 'TempDownloadUri': s3 + 'w9',
+             'AttachableRef': [{'EntityRef': {'type': 'Customer', 'value': '1'}}]}]
+        self.downloads = {'1103': s3 + 'fresh'}
+        self.connection.history_months = 12
+
+    def _download(self, url, **kwargs):
+        self.assertEqual(kwargs.get('allow_redirects'), False)
+        return MagicMock(status_code=403 if url.endswith('expired') else 200, content=b'file ' + url.encode())
+
+    def _history_doc(self, object_type, source_id):
+        return self._loaded(object_type, source_id)
+
+    def test_19_the_history_months_are_draft_documents_that_never_count_twice(self):
+        """The opening entry is the Trial Balance at the cut-off, which has every transaction of the history in it: the
+        history is drafts (posted lines only count), so the opening and the tie-out are the same as without it."""
+        self._history()
+        with patch(HTTP_GET, side_effect=self._download) as get:
+            load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        opening = self._loaded('custom', 'TrialBalance')
+        moves = self._moves()
+        self.assertEqual(moves.filtered(lambda m: m.state == 'posted'), opening)
+        self.assertEqual(set((moves - opening).mapped('state')), {'draft'})
+        self.assertEqual(len(moves - opening), 11)   # 202 is older than the 12 months: not asked for
+        self.assertFalse(self._loaded('history_invoice', '202'))
+        self.assertEqual({code: sum(self._lines(code).mapped('balance')) for code in self.accounts},
+                         {'QB1010': 1000.0, 'QB1200': 420.0, 'QB2000': -108.09, 'QB3000': -911.91, 'QB4000': -600.0,
+                          'QB6000': 200.0})
+        self.assertEqual(self._tie_out('trial_balance', 'QB1010'), (1000.0, 1000.0, False))
+        self.assertEqual(self._tie_out('ar_aging', 'QB1200'), (420.0, 420.0, False))
+        self.assertFalse(self.project.reconciliation_line_ids.filtered('is_blocking'))
+        # an open invoice is still an open item of the opening, never a history document
+        self.assertFalse(self._loaded('history_invoice', '130'))
+        amy, bob = self._loaded('customer', '1'), self._loaded('vendor', '56')
+        invoice = self._history_doc('history_invoice', '201')
+        self.assertEqual((invoice.move_type, invoice.partner_id, invoice.ref, invoice.currency_id, invoice.amount_untaxed),
+                         ('out_invoice', amy, 'QuickBooks Invoice 1001', self.usd, 20.0))
+        self.assertIn('Paid at the door', str(invoice.narration))
+        self.assertEqual([(line.display_type, line.product_id, line.name) for line in invoice.invoice_line_ids],
+                         [('product', self._loaded('item', '11').product_variant_id, 'Pump 2'),
+                          ('line_note', self.env['product.product'], 'Thanks')])
+        self.assertEqual((invoice.invoice_line_ids[0].quantity, invoice.invoice_line_ids[0].price_unit), (2.0, 10.0))
+        receipt = self._history_doc('salesreceipt', '301')
+        self.assertEqual([(line.product_id.name or line.name, line.price_unit) for line in receipt.invoice_line_ids],
+                         [('Pump', 10.0), ('Shipping', 5.0)])
+        bill = self._history_doc('history_bill', '501')
+        self.assertEqual((bill.move_type, bill.partner_id, bill.amount_untaxed, bill.invoice_line_ids.account_id),
+                         ('in_invoice', bob, 50.0, self.accounts['QB6000']))
+        self.assertEqual(self._history_doc('purchase', '601').move_type, 'in_invoice')
+        self.assertEqual(self._history_doc('purchase', '602').move_type, 'in_refund')
+
+        def entry(object_type, source_id):
+            return sorted((line.account_id.code, line.partner_id.name or '', line.balance)
+                          for line in self._history_doc(object_type, source_id).line_ids)
+        self.assertEqual(entry('payment', '401'), [('QB1010', '', 20.0), ('QB1200', amy.name, -20.0)])
+        self.assertEqual(entry('payment', '402'), [('QB1200', amy.name, -25.0), ('QB1499', '', 25.0)])
+        self.assertEqual(entry('billpayment', '701'), [('QB1010', '', -50.0), ('QB2000', bob.name, 50.0)])
+        self.assertEqual(entry('journalentry', '801'), [('QB1200', amy.name, -15.0), ('QB6000', '', 15.0)])
+        self.assertEqual(entry('deposit', '901'), [('QB1010', '', 28.0), ('QB1499', '', -25.0),
+                                                   ('QB4000', amy.name, -5.0), ('QB6000', '', 2.0)])
+        self.assertEqual(entry('transfer', '1001'), [('QB1010', '', -100.0), ('QB1499', '', 100.0)])
+        # the attachments, on their documents; a note as a message; the one on a customer left out
+        Attachment = self.env['ir.attachment']
+
+        def files(record):
+            return [(a.name, bytes(a.raw)) for a in Attachment.search([('res_model', '=', 'account.move'),
+                                                                ('res_id', '=', record.id)])]
+        s3 = b'file https://intuit-qbo-prod-30.s3.amazonaws.com/9130/attachments/'
+        self.assertEqual(files(invoice), [('receipt.pdf', s3 + b'r1')])
+        self.assertEqual(files(bill), [('receipt.pdf', s3 + b'r1')])
+        self.assertEqual(files(self._history_doc('deposit', '901')), [('slip.png', s3 + b'fresh')])
+        self.assertIn('Paid in cash', self._history_doc('purchase', '601').message_ids.mapped('body')[0])
+        self.assertFalse(self._loaded('attachable', '1104'))
+        self.assertFalse(Attachment.search([('name', '=', 'w9.pdf')]))
+        calls = get.call_count
+        # never posted: it would count the history twice
+        with self.assertRaisesRegex(UserError, 'never posted'):
+            invoice.action_post()
+        with self.assertRaisesRegex(UserError, 'never posted'):
+            self._history_doc('journalentry', '801').action_post()
+        # loading again creates nothing twice and downloads nothing again, not even an attachment deleted in Odoo
+        Attachment.search([('name', '=', 'slip.png')]).unlink()
+        with patch(HTTP_GET, side_effect=self._download) as get:
+            self._engine('load')
+        self.assertEqual(self._moves(), moves)
+        self.assertEqual(get.call_count, 0, calls)
+        self.assertEqual(len(files(invoice)), 1)
+        self.assertFalse(files(self._history_doc('deposit', '901')))
+
+    def test_22_an_entry_that_does_not_add_up_is_said_not_made_up(self):
+        """A journal entry of QuickBooks whose lines do not add up in Odoo (its tax lines are apart, in TxnTaxDetail) is
+        said in the log, never balanced on one of its lines."""
+        self._history()
+        self.intuit['JournalEntry'][0]['Line'][0]['Amount'] = 16.5
+        with patch(HTTP_GET, side_effect=self._download):
+            load = self._load()
+        self.assertFalse(self._loaded('journalentry', '801'))
+        self.assertIn('journalentry 801: ', load.error_messages)
+        self.assertIn('differ by 1.5', load.error_messages)
+
+    def test_20_without_history_months_nothing_changes(self):
+        """Off by default: the same queries and documents as before 1.1.9."""
+        self._history()
+        self.connection.history_months = 0
+        with patch(HTTP_GET, side_effect=self._download) as get:
+            load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        self.assertEqual(self._moves(), self._loaded('custom', 'TrialBalance'))
+        self.assertFalse(get.called)
+        queried = {call.kwargs['params'].get('query', '').split(' WHERE')[0] for call in self.relay.call_args_list}
+        self.assertFalse({'SELECT * FROM Payment', 'SELECT * FROM Attachable'} & queried)
+
+    def test_21_an_attachment_only_comes_from_intuit_over_https(self):
+        self._history()
+        self.intuit['Attachable'] = [{'Id': '1105', 'FileName': 'x.pdf', 'TempDownloadUri': 'http://169.254.169.254/x',
+                                      'AttachableRef': [{'EntityRef': {'type': 'Invoice', 'value': '201'}}]}]
+        self.downloads = {'1105': 'https://evil.example.com/x'}
+        with patch(HTTP_GET, side_effect=self._download) as get:
+            load = self._load()
+        self.assertFalse(get.called)
+        self.assertIn('attachable 1105: ', load.error_messages)
+        self.assertIn('could not be downloaded', load.error_messages)
