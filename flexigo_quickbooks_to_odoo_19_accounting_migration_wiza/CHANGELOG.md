@@ -1,5 +1,14 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 17.0.1.1.8 (unreleased)
+- The employees of QuickBooks become employees of Odoo when Employees is installed (work email, phones, hourly cost;
+  archived when inactive or released; one with the same work email is used, not created twice).
+- The time activities of QuickBooks become timesheets when Timesheets is installed: day, description and hours, on a
+  project of their customer (or «QuickBooks time»), costed at the employee's hourly cost. A vendor's time goes to an
+  employee with the vendor's name.
+- Without Employees or Timesheets, the load log says once how many were not loaded; loading again after installing
+  them brings them. Loading again creates nothing twice.
+
 ## 17.0.1.1.7 (unreleased)
 - Open estimates (Pending or Accepted, not converted into an invoice) become quotations of Odoo, and open purchase
   orders become purchase orders: confirmed when nothing of them is billed yet, a request for quotation when part is.

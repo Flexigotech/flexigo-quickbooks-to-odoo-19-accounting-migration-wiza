@@ -106,11 +106,11 @@
         <field name="page_size">1000</field>
     </record>
 
-    <!-- 80: Employees (disabled by default) -->
+    <!-- 80: Employees (Cola 1119: loaded when Odoo has Employees) -->
     <record id="qb_catalogue_employee" model="qb.object.catalogue">
         <field name="name">Employees</field>
         <field name="object_type">employee</field>
-        <field name="is_enabled">False</field>
+        <field name="is_enabled">True</field>
         <field name="extraction_method">api</field>
         <field name="filter_active_only">True</field>
         <field name="qbo_entity_name">Employee</field>

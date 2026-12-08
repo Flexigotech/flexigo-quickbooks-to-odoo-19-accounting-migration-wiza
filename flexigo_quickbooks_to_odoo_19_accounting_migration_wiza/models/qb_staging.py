@@ -10,11 +10,12 @@ class MigrationStagingRecord(models.Model):
     object_type = fields.Selection(selection_add=[('creditmemo', 'CreditMemo'), ('vendorcredit', 'VendorCredit'),
                                                   ('preferences', 'Preferences'), ('taxagency', 'TaxAgency'),
                                                   ('taxrate', 'TaxRate'), ('exchangerate', 'ExchangeRate'),
-                                                  ('estimate', 'Estimate'), ('purchaseorder', 'PurchaseOrder')],
+                                                  ('estimate', 'Estimate'), ('purchaseorder', 'PurchaseOrder'),
+                                                  ('timeactivity', 'TimeActivity')],
                                    ondelete={'creditmemo': 'cascade', 'vendorcredit': 'cascade',
                                              'preferences': 'cascade', 'taxagency': 'cascade', 'taxrate': 'cascade',
                                              'exchangerate': 'cascade', 'estimate': 'cascade',
-                                             'purchaseorder': 'cascade'})
+                                             'purchaseorder': 'cascade', 'timeactivity': 'cascade'})
 
 
 class MigrationReconciliation(models.Model):
