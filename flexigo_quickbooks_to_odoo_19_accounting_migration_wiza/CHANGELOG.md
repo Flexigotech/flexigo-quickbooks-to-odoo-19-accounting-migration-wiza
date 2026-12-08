@@ -1,5 +1,13 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 19.0.1.1.10 (unreleased)
+- A tax code with rates on sales and on purchases that has to be mapped by hand (Australia's GST free, for example)
+  is mapped for each use: a tax of Odoo is of one use, so map the code once by its name and once by its Id, to a
+  sales tax and to a purchase tax (or once to a tax of no use). A side with no mapping of its use becomes a tax by
+  its rates when it can. In 1.1.9 the code took one tax for one side, and the documents of the other side stopped
+  for ever. The load log now says which use is missing.
+- A US estimate or purchase order with no sales tax (TotalTax 0) has no tax also when TAX is mapped by hand.
+
 ## 19.0.1.1.9 (unreleased)
 - An estimate or purchase order line whose tax code has rates but became no tax of Odoo (a reverse charge,
   foreign or compound code, or Australia's 0 % GST-free and export, which are mapped by hand) is not loaded and

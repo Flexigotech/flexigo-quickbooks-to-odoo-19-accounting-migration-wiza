@@ -32,7 +32,9 @@ The module provides the following capabilities:
   In the US edition a taxable line (TAX) takes the tax of the document's sales tax code; if that code became no
   tax of Odoo, the product's taxes; with no sales tax on the document (an exempt customer), none. Outside the US,
   a line whose tax code has rates but became no tax of Odoo (reverse charge, compound, 0 % GST-free) stops its
-  document: map the code in the mapping set of the project and load again (1.1.9).
+  document: map the code in the mapping set of the project and load again (1.1.9). A tax of Odoo is of one use: a
+  code with rates on sales and on purchases is mapped once by its name and once by its Id, to a sales tax and to a
+  purchase tax, or once to a tax of no use (1.1.10).
   A line of an item that was not loaded, or a purchase order line on an account with no item, is reported in the
   load log: create that document by hand.
 - With multicurrency on in QuickBooks, its exchange rates at the cut-off date become rates of your company. A currency used by an open
