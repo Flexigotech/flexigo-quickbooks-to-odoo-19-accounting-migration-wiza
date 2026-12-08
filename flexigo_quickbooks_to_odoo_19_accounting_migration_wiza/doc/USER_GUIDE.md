@@ -42,6 +42,19 @@ The module provides the following capabilities:
   is kept.
 - Loading again creates nothing twice and changes nothing you edited in Odoo.
 
+## Employees and hours (1.1.11)
+- With the Employees app installed, the employees of QuickBooks (active and inactive) become employees of your
+  company, with their work email, phones and hourly cost. One that is inactive or released is archived. An employee
+  your company already has with the same work email is used, not created twice. Social security number, birth
+  date, gender and home address stay in QuickBooks.
+- With the Timesheets app installed, every time activity of QuickBooks becomes a timesheet: same day, description
+  and hours (hours and minutes, or start and end time less the break). It goes on a project of its customer (one per
+  customer, created once) or, with no customer, on the project «QuickBooks time». Odoo costs it at the employee's
+  hourly cost. The time of a vendor (a contractor) goes to an employee with the vendor's name.
+- Without Employees or Timesheets, the load log says once how many employees or time activities were not loaded.
+  Install the app and load again: they come then.
+- QuickBooks' billable status and hourly rate are not carried: a timesheet of Odoo is billed from a sales order.
+
 ## Support
 90 days of free support are included with your purchase.
 Email comercial@flexigotech.com with your Odoo version and a short description — response within 1 business day.
