@@ -1,5 +1,16 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 18.0.1.1.11 (unreleased)
+- Optional history: «Months of history» on the QuickBooks connection (0 by default: nothing changes). With N months,
+  the invoices, sales receipts, payments, bills, expenses (Purchase), bill payments, journal entries, deposits and
+  transfers of QuickBooks of the last N months come as draft documents of Odoo: customer invoices, vendor bills (a
+  refund for an expense credit) with their lines, products, accounts and taxes, and journal entries of their accounts,
+  with their customer or vendor, date, currency and memo. Their attachments come as files of their documents (a note
+  as a message).
+- They stay drafts and cannot be posted: their amounts are already in the opening entry at the cut-off, so the
+  balances, the open items and the reconciliation are the same with or without history. Loading again creates and
+  downloads nothing twice.
+
 ## 18.0.1.1.10 (unreleased)
 - The employees of QuickBooks become employees of Odoo when Employees is installed (work email, phones, hourly cost;
   archived when inactive or released; one with the same work email is used, not created twice).
