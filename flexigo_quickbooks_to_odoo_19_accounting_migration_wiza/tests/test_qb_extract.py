@@ -11,6 +11,8 @@ import re
 from collections import Counter
 from unittest.mock import patch
 
+from dateutil.relativedelta import relativedelta
+
 from odoo import fields
 from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
@@ -384,6 +386,25 @@ class TestQbExtract(RelayStandIn, TransactionCase):
         self._new().write({'oauth_client_id': 'other-app', 'is_sandbox': True})      # nothing saved yet
         self._bought().write({'oauth_client_id': 'other-app', 'is_sandbox': True})   # bought: as before
         self.store.assert_called_once()
+
+    def test_11_the_history_months_ask_for_the_transactions_since_that_day_and_the_attachments(self):
+        """Cola 1115: off (0) by default; N months: the nine transactions with TxnDate from N months before today,
+        and every Attachable, before the reports (Intuit's query has no OR: the open invoices and bills are still
+        asked apart)."""
+        connection = self._new(fgt_consent=True, history_months=3)
+        history = ['history_invoice', 'salesreceipt', 'payment', 'history_bill', 'purchase', 'billpayment',
+                   'journalentry', 'deposit', 'transfer', 'attachable']
+        self.assertEqual(connection._migration_object_types(), [*TYPES[:-1], *history, 'custom'])
+        self.assertFalse(set(history) - set(dict(self.env['migration.staging.record']._fields['object_type'].selection)))
+        since = fields.Date.to_string(fields.Date.context_today(connection) - relativedelta(months=3))
+        for object_type, entity in (('payment', 'Payment'), ('history_invoice', 'Invoice'), ('attachable', 'Attachable')):
+            self.intuit[entity] = []
+            self.relay.reset_mock()
+            self.assertEqual(connection._migration_extract_page(object_type, None), ([], None))
+            where = '' if entity == 'Attachable' else " WHERE TxnDate >= '%s'" % since
+            self.assertEqual(self.relay.call_args.kwargs['params']['query'],
+                             'SELECT * FROM %s%s STARTPOSITION 1 MAXRESULTS 1000' % (entity, where))
+        self.assertEqual(self._new()._migration_object_types(), TYPES)
 
     def test_12_a_company_without_multicurrency_is_not_asked_its_exchange_rates(self):
         """1.1.8, R-k of equipo-marc (R1): Intuit keeps ExchangeRate for companies with multicurrency on; a Fault for it
