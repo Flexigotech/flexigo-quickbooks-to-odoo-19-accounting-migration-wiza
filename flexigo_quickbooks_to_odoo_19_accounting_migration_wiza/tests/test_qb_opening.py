@@ -7,6 +7,8 @@ be matched with payments in Odoo and no invoice is created (its taxes and income
 open items do not cover is not hidden: it stays on the account with no partner and the A/R or A/P tie-out shows it.
 Then Odoo's balance at the end date against QuickBooks', account by account, in migration.reconciliation: what does not
 match (0.01) blocks «reconciled». Staged by the real extraction and loaded by the real engine (migration.run)."""
+from unittest.mock import patch
+
 from odoo import Command, fields
 from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
@@ -462,3 +464,99 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(own.rate, 0.8)   # the rate the customer had is kept
         self._engine('load')
         self.assertEqual(Rate.search([('company_id', '=', self.company.id), ('name', '=', today)]), rates)
+
+    def _people(self):
+        """Cola 1119, QuickBooks' employees (IntuitNamesTypes.xsd, Employee) and time activities (Finance.xsd,
+        TimeActivity): the hours by Hours and Minutes, or by StartTime and EndTime less the break; a vendor's time; the
+        time of an «Other» name, who is no employee."""
+        self.intuit['Employee'] = [
+            {'Id': '55', 'DisplayName': 'Emily Platt', 'GivenName': 'Emily', 'FamilyName': 'Platt', 'Active': True,
+             'PrimaryEmailAddr': {'Address': 'emily@example.com'}, 'PrimaryPhone': {'FreeFormNumber': '(540) 555-9645'},
+             'Mobile': {'FreeFormNumber': '(540) 555-0101'}, 'CostRate': 20, 'HiredDate': '2024-01-15'},
+            {'Id': '57', 'DisplayName': 'John Johnson', 'Active': True, 'ReleasedDate': '2026-01-31'},
+            {'Id': '58', 'DisplayName': 'Kate Old', 'Active': False, 'PrimaryEmailAddr': {'Address': 'kate@example.com'}},
+        ]
+        self.intuit['TimeActivity'] = [
+            {'Id': '1', 'TxnDate': '2026-11-30', 'NameOf': 'Employee', 'EmployeeRef': _ref('55', 'Emily Platt'),
+             'CustomerRef': _ref('1', "Amy's Bird Sanctuary"), 'Hours': 2, 'Minutes': 30,
+             'Description': 'Garden design', 'BillableStatus': 'Billable', 'HourlyRate': 75},
+            {'Id': '2', 'TxnDate': '2026-11-29', 'NameOf': 'Employee', 'EmployeeRef': _ref('55', 'Emily Platt'),
+             'CustomerRef': _ref('1', "Amy's Bird Sanctuary"), 'StartTime': '2026-11-29T08:00:00-08:00',
+             'EndTime': '2026-11-29T17:00:00-08:00', 'BreakHours': 1, 'BreakMinutes': 0},
+            {'Id': '3', 'TxnDate': '2026-11-28', 'NameOf': 'Vendor', 'VendorRef': _ref('56', "Bob's Burger Joint"),
+             'Hours': 4, 'Minutes': 0},
+            {'Id': '4', 'TxnDate': '2026-11-27', 'NameOf': 'Vendor', 'VendorRef': _ref('56', "Bob's Burger Joint"),
+             'Hours': 1, 'Minutes': 15},
+            {'Id': '5', 'TxnDate': '2026-11-26', 'NameOf': 'Other', 'OtherNameRef': _ref('9', 'Mystery helper'),
+             'Hours': 3, 'Minutes': 0},
+        ]
+
+    def test_16_without_employees_the_employees_and_hours_are_said_once_in_the_log_of_the_load(self):
+        if 'hr.employee' in self.env:
+            self.skipTest('Employees (hr) is installed: test_17 and test_18')
+        self._people()
+        load = self._load()
+        self.assertEqual(self._loaded('custom', 'TrialBalance').state, 'posted', load.error_messages)
+        self.assertEqual(load.records_failed, 2, load.error_messages)
+        self.assertEqual(load.error_messages.count('employee 55: QuickBooks has 3 employees and Employees is not '
+                                                   'installed in Odoo'), 1, load.error_messages)
+        self.assertEqual(load.error_messages.count('timeactivity 1: QuickBooks has 5 time activities (hours worked) '
+                                                   'and Timesheets is not installed in Odoo'), 1, load.error_messages)
+        self.assertFalse(self.env['migration.record.link'].search_count([
+            ('project_id', '=', self.project.id), ('object_type', 'in', ('employee', 'timeactivity'))]))
+
+    def test_17_employees_and_their_hours_are_employees_and_timesheets(self):
+        if not self.connection._qb_has_timesheets():
+            self.skipTest('Timesheets (hr_timesheet) is not installed: test_16')
+        Employee = self.env['hr.employee'].with_context(active_test=False)
+        kate = Employee.create({'name': 'Kate', 'work_email': 'KATE@example.com', 'company_id': self.company.id})
+        employees = Employee.search_count([])
+        Project = self.env['project.project'].with_context(active_test=False)
+        projects = Project.search([('company_id', '=', self.company.id)])   # Timesheets' «Internal» one
+        self._people()
+        load = self._load()
+        self.assertEqual(load.records_failed, 1, load.error_messages)
+        self.assertIn('TimeActivity 5 is the time of Mystery helper', load.error_messages)
+        emily, john = self._loaded('employee', '55'), self._loaded('employee', '57')
+        self.assertEqual((emily.name, emily.work_email, emily.work_phone, emily.mobile_phone, emily.active,
+                          emily.company_id), ('Emily Platt', 'emily@example.com', '(540) 555-9645', '(540) 555-0101',
+                                              True, self.company))
+        if 'hourly_cost' in emily._fields:
+            self.assertEqual(emily.hourly_cost, 20.0)
+        self.assertFalse(john.active)   # released
+        self.assertEqual(self._loaded('employee', '58'), kate)   # the same work email: linked, not made twice
+        bob = self._loaded('timeactivity', 'vendor/56')
+        self.assertEqual((bob.name, bob.company_id), ("Bob's Burger Joint", self.company))
+        self.assertEqual(Employee.search_count([]), employees + 3)   # Emily, John and the vendor
+        sheets = self.env['account.analytic.line'].search([('company_id', '=', self.company.id),
+                                                           ('project_id', '!=', False)], order='date desc')
+        self.assertEqual(sheets, self._loaded('timeactivity', '1') | self._loaded('timeactivity', '2')
+                         | self._loaded('timeactivity', '3') | self._loaded('timeactivity', '4'))
+        amy = self._loaded('timeactivity', 'project/1')
+        alone = self._loaded('timeactivity', 'project/')
+        self.assertEqual((amy.name, amy.partner_id, amy.company_id), ("Amy's Bird Sanctuary",
+                                                                      self._loaded('customer', '1'), self.company))
+        self.assertEqual((alone.name, alone.partner_id.id), ('QuickBooks time', False))
+        self.assertEqual([(str(s.date), s.employee_id, s.project_id, s.name, s.unit_amount) for s in sheets], [
+            ('2026-11-30', emily, amy, 'Garden design', 2.5), ('2026-11-29', emily, amy, '/', 8.0),
+            ('2026-11-28', bob, alone, '/', 4.0), ('2026-11-27', bob, alone, '/', 1.25)])
+        if 'hourly_cost' in emily._fields:
+            self.assertEqual(sheets[0].amount, -50.0)   # Odoo costs it at the hourly cost
+        self._engine('load')   # loading again changes nothing
+        self.assertEqual(self.env['account.analytic.line'].search([('company_id', '=', self.company.id),
+                                                                    ('project_id', '!=', False)]), sheets)
+        self.assertEqual(Employee.search_count([]), employees + 3)
+        self.assertEqual(Project.search([('company_id', '=', self.company.id)]), projects | amy | alone)
+
+    def test_18_with_employees_but_without_timesheets_the_hours_are_said_once(self):
+        if 'hr.employee' not in self.env:
+            self.skipTest('Employees (hr) is not installed: test_16')
+        self._people()
+        with patch.object(type(self.connection), '_qb_has_timesheets', return_value=False):
+            load = self._load()
+        self.assertEqual(load.records_failed, 1, load.error_messages)
+        self.assertIn('timeactivity 1: QuickBooks has 5 time activities (hours worked) and Timesheets is not installed',
+                      load.error_messages)
+        self.assertEqual(self._loaded('employee', '55').name, 'Emily Platt')
+        self.assertFalse(self.env['migration.record.link'].search_count([
+            ('project_id', '=', self.project.id), ('object_type', '=', 'timeactivity')]))
