@@ -50,7 +50,9 @@ QUERIES = [
     "SELECT * FROM Customer WHERE Active IN (true, false) STARTPOSITION 1001 MAXRESULTS 1000",
     "SELECT * FROM Vendor WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Item WHERE Active IN (true, false) STARTPOSITION 1 MAXRESULTS 1000",
-    # Cola 1116: the rates at the cut-off date (today), as the Trial Balance
+    # Cola 1116: the rates at the cut-off date (today), as the Trial Balance; 1.1.8 (R1 of equipo-marc): only for a
+    # company with multicurrency on (Preferences.CurrencyPrefs.MultiCurrencyEnabled, Finance.xsd), asked first
+    "SELECT * FROM Preferences STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM ExchangeRate WHERE AsOfDate = 'TODAY' STARTPOSITION 1 MAXRESULTS 1000",
     "SELECT * FROM Invoice WHERE Balance > '0' STARTPOSITION 1 MAXRESULTS 1000",
     # every credit note: RemainingCredit is not filterable and VendorCredit.Balance only in QBW (Finance.xsd)
@@ -366,3 +368,18 @@ class TestQbExtract(RelayStandIn, TransactionCase):
         self._new().write({'oauth_client_id': 'other-app', 'is_sandbox': True})      # nothing saved yet
         self._bought().write({'oauth_client_id': 'other-app', 'is_sandbox': True})   # bought: as before
         self.store.assert_called_once()
+
+    def test_12_a_company_without_multicurrency_is_not_asked_its_exchange_rates(self):
+        """1.1.8, R-k of equipo-marc (R1): Intuit keeps ExchangeRate for companies with multicurrency on; a Fault for it
+        would fail the extraction of every company of one currency. MultiCurrencyEnabled false: not asked."""
+        self.intuit['Customer'] = self.intuit['Customer'][:2]
+        self.intuit['Preferences'][0]['CurrencyPrefs']['MultiCurrencyEnabled'] = False
+        fault = {'Fault': {'Error': [{'Message': 'Multicurrency is not enabled', 'code': '610'}],
+                           'type': 'ValidationFault'}}
+        self.answers[('ExchangeRate', 1)] = _response(200, {'QueryResponse': fault})
+        run = self._run(self._new(fgt_consent=True))
+        run.action_extract()
+        self.assertEqual(self._cron(run), 'done', run.error_messages)
+        self.assertIn(('ExchangeRate', 1), self.answers)   # never asked
+        self.assertFalse(self._staged().filtered(lambda s: s.object_type == 'exchangerate'))
+        self.assertEqual(self._counts()['estimate'], 1)   # and the types after it are extracted
