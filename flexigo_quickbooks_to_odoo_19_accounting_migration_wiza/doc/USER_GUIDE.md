@@ -50,7 +50,10 @@ The module provides the following capabilities:
 - With the Timesheets app installed, every time activity of QuickBooks becomes a timesheet: same day, description
   and hours (hours and minutes, or start and end time less the break). It goes on a project of its customer (one per
   customer, created once) or, with no customer, on the project «QuickBooks time». Odoo costs it at the employee's
-  hourly cost. The time of a vendor (a contractor) goes to an employee with the vendor's name.
+  hourly cost. The time of a vendor (a contractor) goes to an employee with the vendor's name. The hours of an
+  employee who is released or inactive are loaded as well, and the employee stays archived.
+- The time of an «Other» name of QuickBooks (neither employee nor vendor) is not loaded: the load log names each one.
+  Enter it in Odoo by hand, or change it to an employee or vendor in QuickBooks before the migration.
 - Without Employees or Timesheets, the load log says once how many employees or time activities were not loaded.
   Install the app and load again: they come then.
 - QuickBooks' billable status and hourly rate are not carried: a timesheet of Odoo is billed from a sales order.
