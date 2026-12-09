@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from odoo import Command, fields
 from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
+from odoo.tools import file_open
 
 from . import test_qb_load
 from .test_fgt_cloud import RelayStandIn, _response
@@ -722,6 +723,8 @@ class TestQbOpening(RelayStandIn, TransactionCase):
                          | self._loaded('timeactivity', '3') | self._loaded('timeactivity', '4')
                          | self._loaded('timeactivity', '6'))
         self.assertFalse(john.active)   # still archived after his hours
+        # R-k of equipo-marc to 1119 e (m1): its link says which load made it, as for the active ones
+        self.assertEqual(self.env['migration.record.link'].search([('project_id', '=', self.project.id), ('object_type', '=', 'timeactivity'), ('source_id', '=', '6')]).run_id, load)
         amy = self._loaded('timeactivity', 'project/1')
         alone = self._loaded('timeactivity', 'project/')
         self.assertEqual((amy.name, amy.partner_id, amy.company_id), ("Amy's Bird Sanctuary",
@@ -984,3 +987,31 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertFalse(get.called)
         self.assertIn('attachable 1105: ', load.error_messages)
         self.assertIn('could not be downloaded', load.error_messages)
+
+    def test_27_the_page_says_the_history_comes_cancelled(self):
+        """R-k of equipo-marc to 1115 e (m1): the history is created cancelled, and the top of the App Store page still
+        said the last months came as draft documents."""
+        with file_open('flexigo_quickbooks_to_odoo_19_accounting_migration_wiza/static/description/index.html') as page:
+            html = page.read()
+        self.assertNotIn('draft documents', html)
+        self.assertEqual(html.count('as cancelled documents'), 2)   # the top of the page and the history paragraph
+
+    def test_28_a_link_says_which_load_made_it(self):
+        """R-k of equipo-marc to 1119 e (m1) and 1115 e (m2): what the connector links itself (a history document, the
+        opening entry, the hours of a released employee) had no Loaded by, unlike what the engine creates."""
+        self._history()
+        with patch(HTTP_GET, side_effect=self._download):
+            load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+
+        def run(object_type, source_id):
+            return self.env['migration.record.link'].search([('project_id', '=', self.project.id),
+                                                             ('object_type', '=', object_type),
+                                                             ('source_id', '=', source_id)]).run_id
+        self.assertEqual(run('customer', '1'), load)   # made by the engine
+        self.assertEqual(run('history_invoice', '201'), load)
+        self.assertEqual(run('journalentry', '801'), load)
+        self.assertEqual(run('custom', 'TrialBalance'), load)
+        with patch(HTTP_GET, side_effect=self._download):
+            self._engine('load')   # loading again keeps the run that made it
+        self.assertEqual(run('history_invoice', '201'), load)
