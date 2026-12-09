@@ -1189,11 +1189,11 @@ class QbConnection(models.Model):
         """Cola 1119: the employees or time activities of QuickBooks with no app of Odoo to go to are said once, in the
         log of the load, on the first of them, with how many there are; the others are left out. Loading again once the
         app is installed loads them."""
-        staged = self.env['migration.staging.record'].search([
-            ('project_id', '=', staging.project_id.id), ('object_type', '=', staging.object_type),
-            ('validation_status', '!=', 'invalid')], order='id')
-        if staging == staged[:1]:
-            raise UserError(message % {'count': len(staged)})
+        Staged = self.env['migration.staging.record']
+        domain = [('project_id', '=', staging.project_id.id), ('object_type', '=', staging.object_type),
+                  ('validation_status', '!=', 'invalid')]
+        if staging == Staged.search(domain, order='id', limit=1):   # counted only on the first: not once per record
+            raise UserError(message % {'count': Staged.search_count(domain)})
         return None
 
     def _qb_has_timesheets(self):
@@ -1215,7 +1215,9 @@ class QbConnection(models.Model):
         company = project.company_id
         Employee = self.env['hr.employee'].with_company(company).with_context(active_test=False)
         email = (row.get('PrimaryEmailAddr') or {}).get('Address')
-        same = email and Employee.search([('company_id', '=', company.id), ('work_email', '=ilike', email)], limit=1)
+        # «_» and «%» of an email are no wildcards of =ilike: john_smith@ is not john.smith@
+        escaped = email and email.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        same = email and Employee.search([('company_id', '=', company.id), ('work_email', '=ilike', escaped)], limit=1)
         if same:
             return self._qb_existing(staging, same)
         today = fields.Date.to_string(fields.Date.context_today(self))
@@ -1270,10 +1272,15 @@ class QbConnection(models.Model):
                 'name': customer.name if customer else ref.get('name') or _('QuickBooks time'),
                 'partner_id': customer.id if customer else False, 'company_id': company.id, 'allow_timesheets': True})
             self._qb_existing(staging, task_project, key)
-        return 'account.analytic.line', {'name': row.get('Description') or '/', 'employee_id': employee.id,
-                                         'project_id': task_project.id, 'company_id': company.id,
-                                         'date': row.get('TxnDate') or fields.Date.context_today(self),
-                                         'unit_amount': _hours(row)}
+        vals = {'name': row.get('Description') or '/', 'employee_id': employee.id, 'project_id': task_project.id,
+                'company_id': company.id, 'date': row.get('TxnDate') or fields.Date.context_today(self),
+                'unit_amount': _hours(row)}
+        if employee.active:
+            return 'account.analytic.line', vals
+        # one released or inactive has hours too: hr_timesheet looks for the employee with active_test, so the line
+        # of an archived one is created here with active_test off (the employee stays archived)
+        line = self.env['account.analytic.line'].with_company(company).with_context(active_test=False).create(vals)
+        return self._qb_existing(staging, line)
 
     def _qb_opening_move(self, project, balances, items, cutoff):
         """One posted entry in the journal Odoo's own opening entry takes (the first general journal of the company),
