@@ -61,11 +61,15 @@ The module provides the following capabilities:
 ## History of the last months (1.1.12)
 - Off by default. On the QuickBooks connection, «Months of history» says how many months back to bring (0: none).
 - With N months, Extract also reads the invoices, sales receipts, payments, bills, expenses, bill payments, journal
-  entries, deposits and transfers dated in the last N months, and the attachments of QuickBooks. Load makes them draft
-  documents of Odoo: customer invoices, vendor bills (or refunds) with their lines, and journal entries of their
+  entries, deposits and transfers dated in the last N months, and the attachments of QuickBooks. Load makes them
+  cancelled documents of Odoo: customer invoices, vendor bills (or refunds) with their lines, and journal entries of their
   accounts, each with its customer or vendor, date, currency and memo, and its attachments (a note as a message).
-- They are for reference and stay drafts: Odoo refuses to post them. Their amounts are already in the opening entry
-  at the cut-off date, so your balances and the reconciliation are the same with or without history.
+- They are for reference and are cancelled: Odoo refuses to post them, also after a reset to draft. Their amounts
+  are already in the opening entry at the cut-off date, so your balances and the reconciliation are the same with or
+  without history. Being cancelled, not draft, they do not stop the lock dates: you can lock the period before the
+  migration (in the Cancelled filter of Accounting you find them).
+- Their taxes come as in the open estimates and purchase orders: in the US edition, the tax of the transaction; a
+  tax code that became no tax of Odoo stops the document, and the load log says to map it and load again.
 - An attachment on a customer, vendor or item, or on a transaction older than the months asked for, is not loaded.
 - Loading again creates nothing twice and downloads no file again.
 
