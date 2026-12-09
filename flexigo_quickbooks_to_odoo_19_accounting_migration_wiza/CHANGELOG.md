@@ -1,5 +1,11 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 18.0.1.1.14 (unreleased)
+- Live Preview on the App Store page: it opens the public FlexigoTech demo on QuickBooks Connections.
+- Support mail comercial@flexigotech.com in the manifest, the App Store page and the README (the page and the README said flexigobe.com).
+- The App Store page says every purchase includes 2 months of support (install, set up and get it working, by
+  email and video call), and that support for the service stays included while you are subscribed.
+
 ## 18.0.1.1.13 (unreleased)
 - The top of the App Store page says the history of the last months comes as cancelled documents, as it does since
   1.1.12 (it still said draft).
