@@ -1,5 +1,11 @@
 # Changelog — QuickBooks to Odoo Migration Wizard
 
+## 18.0.1.1.13 (unreleased)
+- The top of the App Store page says the history of the last months comes as cancelled documents, as it does since
+  1.1.12 (it still said draft).
+- What the connector links itself (a history document, the opening entry, the hours of a released employee, a record
+  of Odoo a QuickBooks record is mapped to) says which load made it (Loaded by on the link), as what the engine creates.
+
 ## 18.0.1.1.12 (unreleased)
 - Optional history: «Months of history» on the QuickBooks connection (0 by default: nothing changes). With N months,
   the invoices, sales receipts, payments, bills, expenses (Purchase), bill payments, journal entries, deposits and
