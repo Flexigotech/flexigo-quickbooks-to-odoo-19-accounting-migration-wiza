@@ -139,7 +139,7 @@ Known limitations
 Support
 =======
 
-comercial@flexigobe.com
+comercial@flexigotech.com
 
 License
 =======
