@@ -609,7 +609,9 @@ class QbConnection(models.Model):
         Link = self.env['migration.record.link']
         link = Link.search([(name, '=', value) for name, value in key.items()], limit=1)
         if not link:
-            Link.create(dict(key, res_model=record._name, res_id=record.id))
+            # Cola 1120: the load that linked it says Loaded by, as for what the engine creates
+            Link.create(dict(key, res_model=record._name, res_id=record.id,
+                             run_id=self.env.context.get('qb_load_run') or False))
         elif (link.res_model, link.res_id) != (record._name, record.id):
             # the user mapped it to another record of Odoo (or the one of a load was deleted): the link follows the mapping
             link.write({'res_model': record._name, 'res_id': record.id})
@@ -1894,7 +1896,7 @@ class MigrationRun(models.Model):
             except UserError as error:
                 self.write({'state': 'failed', 'error_messages': error.args[0]})
                 return None
-        return super()._load_next_batch()
+        return super(MigrationRun, self.with_context(qb_load_run=self.id))._load_next_batch()
 
 class MigrationProject(models.Model):
     _inherit = 'migration.project'
