@@ -5,6 +5,8 @@
   1.1.12 (it still said draft).
 - What the connector links itself (a history document, the opening entry, the hours of a released employee, a record
   of Odoo a QuickBooks record is mapped to) says which load made it (Loaded by on the link), as what the engine creates.
+- The App Store page no longer puts a price on the module: it is free since 1.1.7 and works with a FlexigoTech Cloud
+  subscription (it still said 9 EUR once per Odoo version, a one-off payment).
 
 ## 18.0.1.1.12 (unreleased)
 - Optional history: «Months of history» on the QuickBooks connection (0 by default: nothing changes). With N months,
