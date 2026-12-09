@@ -5,7 +5,9 @@
   archived when inactive or released; one with the same work email is used, not created twice).
 - The time activities of QuickBooks become timesheets when Timesheets is installed: day, description and hours, on a
   project of their customer (or «QuickBooks time»), costed at the employee's hourly cost. A vendor's time goes to an
-  employee with the vendor's name.
+  employee with the vendor's name. The hours of an employee who is released or inactive are loaded too (the employee
+  stays archived); the time of an «Other» name of QuickBooks, who is neither employee nor vendor, is not loaded and
+  the load log says so.
 - Without Employees or Timesheets, the load log says once how many were not loaded; loading again after installing
   them brings them. Loading again creates nothing twice.
 
