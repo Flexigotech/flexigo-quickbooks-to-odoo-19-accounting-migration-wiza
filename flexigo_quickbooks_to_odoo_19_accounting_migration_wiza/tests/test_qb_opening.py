@@ -7,6 +7,7 @@ be matched with payments in Odoo and no invoice is created (its taxes and income
 open items do not cover is not hidden: it stays on the account with no partner and the A/R or A/P tie-out shows it.
 Then Odoo's balance at the end date against QuickBooks', account by account, in migration.reconciliation: what does not
 match (0.01) blocks «reconciled». Staged by the real extraction and loaded by the real engine (migration.run)."""
+import re
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -1015,3 +1016,15 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         with patch(HTTP_GET, side_effect=self._download):
             self._engine('load')   # loading again keeps the run that made it
         self.assertEqual(run('history_invoice', '201'), load)
+
+    def test_29_the_page_puts_no_price_on_the_free_module(self):
+        """Pago único (1.1.7): the module is free (no price in the manifest) and works with FlexigoTech Cloud, but the App
+        Store page still sold it for 9 EUR once per Odoo version, a one-off payment (as the Cola 2201 of the others)."""
+        from odoo.modules.module import get_manifest
+        self.assertNotIn('price', get_manifest('flexigo_quickbooks_to_odoo_19_accounting_migration_wiza'))
+        with file_open('flexigo_quickbooks_to_odoo_19_accounting_migration_wiza/static/description/index.html') as page:
+            html = ' '.join(page.read().split())
+        for price in (r'(&euro;|\u20ac)\s*9(?![\d.,])', r'(?<![\d.,])9 EUR', r'(?i)once per odoo version',
+                      r'(?i)9 for the module', r'(?i)one-off'):
+            self.assertIsNone(re.search(price, html), price)
+        self.assertIn('The module itself is free and works with an active FlexigoTech Cloud subscription', html)
