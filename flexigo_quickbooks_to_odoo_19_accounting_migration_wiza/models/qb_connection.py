@@ -71,8 +71,10 @@ QBO_ENTITIES = {
 }
 # Cola 1115, the history (off unless the connection asks for some months): the transactions of QuickBooks of the last N
 # months (TxnDate from that day on; Intuit's query has no OR, so the open invoices and bills are asked apart, as before)
-# become documents of Odoo IN DRAFT, which never post: their amounts are already in the Trial Balance of the opening entry
-# at the cut-off, and posting them would count them twice (account.move._post refuses it). Then the attachments
+# become CANCELLED documents of Odoo, which never post: their amounts are already in the Trial Balance of the opening
+# entry at the cut-off, and posting them would count them twice (account.move._post refuses it); cancelled, not draft,
+# so the lock dates of the period before the migration can be set (Odoo refuses them with drafts in the period).
+# Then the attachments
 # (Attachable: AttachableRef.EntityRef names the transaction) on their document. Finance.xsd of the Java SDK: Invoice,
 # SalesReceipt, Payment, Bill, Purchase, BillPayment, JournalEntry, Deposit, Transfer, Attachable (TempDownloadUri,
 # «can be directly downloaded by clients»); IntuitBaseTypes.xsd: AttachableRef, ReferenceType (value, name, type).
@@ -310,13 +312,13 @@ class QbConnection(models.Model):
         default=10,
         help='Maximum concurrent API requests (default ≤10 per Intuit limit)'
     )
-    # Cola 1115: off (0) as before; N brings the transactions of the last N months as draft documents and their files
+    # Cola 1115: off (0) as before; N brings the transactions of the last N months as cancelled documents, with files
     history_months = fields.Integer(
         string='Months of history', default=0,
         help='0: only what is open at the cut-off (the opening entry). N: also the invoices, sales receipts, payments, '
              'bills, expenses, bill payments, journal entries, deposits and transfers of QuickBooks of the last N '
-             'months, with their attachments, as draft documents for reference. They never post: their amounts are '
-             'already in the opening entry.')
+             'months, with their attachments, as cancelled documents for reference. They never post: their amounts '
+             'are already in the opening entry.')
     max_retries = fields.Integer(
         string='Max Retries',
         default=5,
@@ -842,6 +844,8 @@ class QbConnection(models.Model):
         if tax:
             return tax
         company = project.company_id
+        if not product:   # a line on an account, or the shipping of a history document: no product's taxes to keep
+            return self.env['account.tax']
         taxes = (product.taxes_id if side == 'sale' else product.supplier_taxes_id)._filter_taxes_by_company(company)
         return self.env['account.fiscal.position'].with_company(company)._get_fiscal_position(partner).map_tax(taxes)
 
@@ -1215,7 +1219,8 @@ class QbConnection(models.Model):
         for line in rows:
             kind = line.get('DetailType')
             detail = line.get(kind) or {}
-            tax = self._qb_code_tax(project, (detail.get('TaxCodeRef') or {}).get('value'), side)
+            code = (detail.get('TaxCodeRef') or {}).get('value')
+            tax = self._qb_code_tax(project, code, side)
             if kind == detail_type:
                 item = detail.get('ItemRef') or {}
                 product = self._qb_linked(project, 'item', item.get('value'))
@@ -1223,8 +1228,7 @@ class QbConnection(models.Model):
                     raise UserError(_('%(order)s has a line of %(item)s, which is not loaded as a product.',
                                       order=label, item=item.get('name') or item.get('value')))
                 if partner is not None:
-                    tax = self._qb_line_tax(project, row, (detail.get('TaxCodeRef') or {}).get('value'), side,
-                                            product, partner)
+                    tax = self._qb_line_tax(project, row, code, side, product, partner)
                 qty = float(detail.get('Qty') or 1)
                 price = detail.get('UnitPrice')
                 # a history document keeps a line of an item that is no product (the shipping of an invoice,
@@ -1248,6 +1252,8 @@ class QbConnection(models.Model):
                     raise UserError(_('%(order)s has a line on an account, with no item: a purchase order of Odoo needs '
                                       'a product on each line. Create it by hand.', order=label))
                 account = self._qb_history_account(project, detail.get('AccountRef'), label)
+                if partner is not None:
+                    tax = self._qb_line_tax(project, row, code, side, None, partner)
                 lines.append({'account_id': account.id, 'name': line.get('Description') or account.name,
                               qty_field: 1.0, 'price_unit': float(line.get('Amount') or 0),
                               tax_field: [Command.set(tax.ids if tax else [])]})
@@ -1285,7 +1291,7 @@ class QbConnection(models.Model):
                           document=label, account=value))
 
     def _qb_load_history(self, staging, row):
-        """Cola 1115: a transaction of QuickBooks of the history months is a DRAFT document of Odoo, which never posts
+        """Cola 1115: a transaction of QuickBooks of the history months is a CANCELLED document of Odoo, never posted
         (account.move._post refuses it): its amounts are in the Trial Balance of the opening entry already, so nothing
         is counted twice and the tie-out (posted lines only) does not move. Invoices and sales receipts are customer
         invoices; bills and expenses (Purchase, a refund when Credit) vendor bills, with their lines; payments, bill
@@ -1309,14 +1315,15 @@ class QbConnection(models.Model):
             move_type, partner_type, partner_ref, side, detail_type = document
             if staging.object_type == 'purchase' and row.get('Credit'):
                 move_type = 'in_refund'
+            partner = self._qb_history_partner(project, row.get(partner_ref), partner_type)
             vals.update(move_type=move_type, invoice_date=row.get('TxnDate') or False,
-                        invoice_date_due=row.get('DueDate') or False,
-                        partner_id=self._qb_history_partner(project, row.get(partner_ref), partner_type).id,
+                        invoice_date_due=row.get('DueDate') or False, partner_id=partner.id,
                         invoice_line_ids=[Command.create(line) for line in self._qb_item_lines(
-                            project, label, row, side, detail_type, 'quantity', 'tax_ids', on_account=True)])
+                            project, label, row, side, detail_type, 'quantity', 'tax_ids', on_account=True,
+                            partner=partner)])
             if not vals['invoice_date_due']:
                 del vals['invoice_date_due']
-            return 'account.move', vals
+            return self._qb_history_move(staging, vals)
         journal = self.env['account.journal'].search([('company_id', '=', company.id), ('type', '=', 'general')],
                                                      limit=1)
         lines = [{'account_id': account.id, 'partner_id': partner.id, 'name': label, 'amount': amount}
@@ -1335,7 +1342,15 @@ class QbConnection(models.Model):
             raise UserError(_('%(document)s does not add up in Odoo (its debits and credits differ by %(amount)s): '
                               'create it by hand.', document=label, amount=rest))
         vals.update(move_type='entry', journal_id=journal.id, line_ids=[Command.create(line) for line in lines])
-        return 'account.move', vals
+        return self._qb_history_move(staging, vals)
+
+    def _qb_history_move(self, staging, vals):
+        """R-k of equipo-marc to 1115 c (I1): a history document is created cancelled, not left a draft. Cancelled, it
+        still counts nowhere and never posts (reset to draft, _post refuses it), and the lock dates of the period before
+        the migration can be set: Odoo refuses a (hard) lock date while drafts are in the period."""
+        move = self.env['account.move'].create(vals)
+        move.button_cancel()
+        return self._qb_existing(staging, move)
 
     def _qb_history_entry(self, project, object_type, row, label):
         """Cola 1115: (account, partner, amount: + debit, - credit) of a payment, bill payment, journal entry, deposit
