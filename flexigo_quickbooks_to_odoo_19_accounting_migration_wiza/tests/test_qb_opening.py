@@ -680,16 +680,23 @@ class TestQbOpening(RelayStandIn, TransactionCase):
             self.skipTest('Timesheets (hr_timesheet) is not installed: test_16')
         Employee = self.env['hr.employee'].with_context(active_test=False)
         kate = Employee.create({'name': 'Kate', 'work_email': 'KATE@example.com', 'company_id': self.company.id})
+        # «_» is no wildcard: emily_p@ is not this other person
+        decoy = Employee.create({'name': 'Decoy', 'work_email': 'emilyxp@example.com', 'company_id': self.company.id})
         employees = Employee.search_count([])
         Project = self.env['project.project'].with_context(active_test=False)
         projects = Project.search([('company_id', '=', self.company.id)])   # Timesheets' «Internal» one
         self._people()
+        self.intuit['Employee'][0]['PrimaryEmailAddr'] = {'Address': 'emily_p@example.com'}
+        # the hours of one released before the migration are loaded too (before the fix hr_timesheet refused them)
+        self.intuit['TimeActivity'].append({'Id': '6', 'TxnDate': '2025-12-01', 'NameOf': 'Employee',
+                                            'EmployeeRef': _ref('57', 'John Johnson'), 'Hours': 1})
         load = self._load()
         self.assertEqual(load.records_failed, 1, load.error_messages)
         self.assertIn('TimeActivity 5 is the time of Mystery helper', load.error_messages)
         emily, john = self._loaded('employee', '55'), self._loaded('employee', '57')
+        self.assertNotEqual(emily, decoy)
         self.assertEqual((emily.name, emily.work_email, emily.work_phone, emily.mobile_phone, emily.active,
-                          emily.company_id), ('Emily Platt', 'emily@example.com', '(540) 555-9645', '(540) 555-0101',
+                          emily.company_id), ('Emily Platt', 'emily_p@example.com', '(540) 555-9645', '(540) 555-0101',
                                               True, self.company))
         if 'hourly_cost' in emily._fields:
             self.assertEqual(emily.hourly_cost, 20.0)
@@ -701,7 +708,9 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         sheets = self.env['account.analytic.line'].search([('company_id', '=', self.company.id),
                                                            ('project_id', '!=', False)], order='date desc')
         self.assertEqual(sheets, self._loaded('timeactivity', '1') | self._loaded('timeactivity', '2')
-                         | self._loaded('timeactivity', '3') | self._loaded('timeactivity', '4'))
+                         | self._loaded('timeactivity', '3') | self._loaded('timeactivity', '4')
+                         | self._loaded('timeactivity', '6'))
+        self.assertFalse(john.active)   # still archived after his hours
         amy = self._loaded('timeactivity', 'project/1')
         alone = self._loaded('timeactivity', 'project/')
         self.assertEqual((amy.name, amy.partner_id, amy.company_id), ("Amy's Bird Sanctuary",
@@ -709,7 +718,8 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual((alone.name, alone.partner_id.id), ('QuickBooks time', False))
         self.assertEqual([(str(s.date), s.employee_id, s.project_id, s.name, s.unit_amount) for s in sheets], [
             ('2026-11-30', emily, amy, 'Garden design', 2.5), ('2026-11-29', emily, amy, '/', 8.0),
-            ('2026-11-28', bob, alone, '/', 4.0), ('2026-11-27', bob, alone, '/', 1.25)])
+            ('2026-11-28', bob, alone, '/', 4.0), ('2026-11-27', bob, alone, '/', 1.25),
+            ('2025-12-01', john, alone, '/', 1.0)])
         if 'hourly_cost' in emily._fields:
             self.assertEqual(sheets[0].amount, -50.0)   # Odoo costs it at the hourly cost
         self._engine('load')   # loading again changes nothing
