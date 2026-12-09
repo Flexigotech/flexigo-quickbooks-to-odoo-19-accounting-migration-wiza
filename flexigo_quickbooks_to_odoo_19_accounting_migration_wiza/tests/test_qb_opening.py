@@ -1028,3 +1028,26 @@ class TestQbOpening(RelayStandIn, TransactionCase):
                       r'(?i)9 for the module', r'(?i)one-off'):
             self.assertIsNone(re.search(price, html), price)
         self.assertIn('The module itself is free and works with an active FlexigoTech Cloud subscription', html)
+
+    def test_30_the_page_has_live_preview_support_mail_and_two_months(self):
+        """Cola 1117: the Live Preview button (live_test_url to the public demo, never the shop), the support mail of
+        19/20 at flexigotech.com (it still said flexigobe.com), the standard 2 months of support, and QuickBooks Online
+        in the summary so a search for quickbooks finds it."""
+        from odoo.modules.module import get_manifest
+        module = 'flexigo_quickbooks_to_odoo_19_accounting_migration_wiza'
+        manifest = get_manifest(module)
+        self.assertEqual(manifest.get('live_test_url'), 'https://demo.flexigotech.com/web/login?login=demo'
+                         '&redirect=%2Fodoo%2Faction-' + module + '.action_qb_connection')
+        self.assertTrue(self.env.ref(module + '.action_qb_connection'))   # the demo opens an action that exists
+        self.assertEqual(manifest['support'], 'comercial@flexigotech.com')
+        self.assertIn('QuickBooks Online', manifest['name'] + manifest['summary'])
+        with file_open(module + '/static/description/index.html') as page:
+            html = ' '.join(page.read().split())
+        with file_open(module + '/README.rst') as readme:
+            rst = readme.read()
+        for text in (html, rst):
+            self.assertNotIn('flexigobe', text)
+            self.assertIn('comercial@flexigotech.com', text)
+        self.assertEqual(html.count('Every purchase includes 2 months of support: we help you install it, set it up and '
+                                    'get it working, by email and video call. While you\'re subscribed, support for '
+                                    'the service stays included.'), 2)   # under the price and in Before you buy
