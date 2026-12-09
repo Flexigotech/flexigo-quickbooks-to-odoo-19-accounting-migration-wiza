@@ -833,9 +833,11 @@ class TestQbOpening(RelayStandIn, TransactionCase):
     def _history_doc(self, object_type, source_id):
         return self._loaded(object_type, source_id)
 
-    def test_19_the_history_months_are_draft_documents_that_never_count_twice(self):
+    def test_19_the_history_months_are_cancelled_documents_that_never_count_twice(self):
         """The opening entry is the Trial Balance at the cut-off, which has every transaction of the history in it: the
-        history is drafts (posted lines only count), so the opening and the tie-out are the same as without it."""
+        history is cancelled (posted lines only count), so the opening and the tie-out are the same as without it.
+        R-k of equipo-marc to 1115 c (I1): drafts, as before, stopped the lock date of the period before the
+        migration (Odoo refuses it with drafts in the period)."""
         self._history()
         with patch(HTTP_GET, side_effect=self._download) as get:
             load = self._load()
@@ -843,7 +845,7 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         opening = self._loaded('custom', 'TrialBalance')
         moves = self._moves()
         self.assertEqual(moves.filtered(lambda m: m.state == 'posted'), opening)
-        self.assertEqual(set((moves - opening).mapped('state')), {'draft'})
+        self.assertEqual(set((moves - opening).mapped('state')), {'cancel'})
         self.assertEqual(len(moves - opening), 11)   # 202 is older than the 12 months: not asked for
         self.assertFalse(self._loaded('history_invoice', '202'))
         self.assertEqual({code: sum(self._lines(code).mapped('balance')) for code in self.accounts},
@@ -901,6 +903,10 @@ class TestQbOpening(RelayStandIn, TransactionCase):
             invoice.action_post()
         with self.assertRaisesRegex(UserError, 'never posted'):
             self._history_doc('journalentry', '801').action_post()
+        invoice.button_draft()   # reset to draft by hand, it still never posts
+        with self.assertRaisesRegex(UserError, 'never posted'):
+            invoice.action_post()
+        invoice.button_cancel()
         # loading again creates nothing twice and downloads nothing again, not even an attachment deleted in Odoo
         Attachment.search([('name', '=', 'slip.png')]).unlink()
         with patch(HTTP_GET, side_effect=self._download) as get:
@@ -909,6 +915,41 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(get.call_count, 0, calls)
         self.assertEqual(len(files(invoice)), 1)
         self.assertFalse(files(self._history_doc('deposit', '901')))
+        # the period before the migration can be locked (Odoo 18+ hard lock date; 17 the lock date of all users)
+        lock = 'hard_lock_date' if 'hard_lock_date' in self.company._fields else 'fiscalyear_lock_date'
+        self.company.write({lock: fields.Date.context_today(self.connection)})
+        self.assertEqual(self.company[lock], fields.Date.context_today(self.connection))
+
+    def test_26_a_us_history_invoice_keeps_its_sales_tax(self):
+        """R-k of equipo-marc to 1115 c (I2): a history document took only its line's tax code, which in the US edition
+        is TAX or NON (the rate is the TxnTaxDetail's), so it came with no tax and its total was not QuickBooks'. It
+        takes the tax as an estimate does (_qb_line_tax); a code with rates that became no tax of Odoo is said."""
+        self._history()
+        us = self.env.ref('base.us')
+        # a US company: Odoo refuses on an invoice a tax of another country than its fiscal one
+        self.company.write({'country_id': us.id, 'account_fiscal_country_id': us.id})
+        self.env['account.tax.group'].create({'name': 'Sales tax', 'company_id': self.company.id, 'country_id': us.id})
+        city = self.env['account.tax'].with_company(self.company).create({
+            'name': 'City 10', 'amount': 10, 'amount_type': 'percent', 'type_tax_use': 'sale',
+            'company_id': self.company.id, 'country_id': us.id})
+        self.project.mapping_set_id = self.env['migration.mapping.set'].create({
+            'name': 'QB history map', 'version': 'us', 'project_id': self.project.id})
+        self.env['migration.mapping.value'].create({
+            'mapping_set_id': self.project.mapping_set_id.id, 'category': 'tax_code', 'source_value': '4',
+            'target_model': 'account.tax', 'target_record_id': city.id})
+        self.intuit['TaxCode'] = [{'Id': 'TAX', 'Name': 'TAX', 'Active': True},
+                                  {'Id': 'NON', 'Name': 'NON', 'Active': True},
+                                  {'Id': '4', 'Name': 'City', 'Active': True}]
+        invoice = next(row for row in self.intuit['Invoice'] if row['Id'] == '201')
+        invoice['Line'][0]['SalesItemLineDetail']['TaxCodeRef'] = _ref('TAX', 'TAX')
+        invoice.update(TotalAmt=22.0, TxnTaxDetail={'TxnTaxCodeRef': _ref('4', 'City'), 'TotalTax': 2.0})
+        with patch(HTTP_GET, side_effect=self._download):
+            load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        document = self._history_doc('history_invoice', '201')
+        self.assertEqual(document.invoice_line_ids.filtered('product_id').tax_ids, city)
+        self.assertEqual(['%.2f' % document[name] for name in ('amount_untaxed', 'amount_tax', 'amount_total')],
+                         ['20.00', '2.00', '22.00'])
 
     def test_22_an_entry_that_does_not_add_up_is_said_not_made_up(self):
         """A journal entry of QuickBooks whose lines do not add up in Odoo (its tax lines are apart, in TxnTaxDetail) is
