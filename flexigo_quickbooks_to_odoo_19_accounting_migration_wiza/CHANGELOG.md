@@ -3,12 +3,16 @@
 ## 20.0.1.1.12 (unreleased)
 - Optional history: «Months of history» on the QuickBooks connection (0 by default: nothing changes). With N months,
   the invoices, sales receipts, payments, bills, expenses (Purchase), bill payments, journal entries, deposits and
-  transfers of QuickBooks of the last N months come as draft documents of Odoo: customer invoices, vendor bills (a
+  transfers of QuickBooks of the last N months come as cancelled documents of Odoo: customer invoices, vendor bills (a
   refund for an expense credit) with their lines, products, accounts and taxes, and journal entries of their accounts,
   with their customer or vendor, date, currency and memo. Their attachments come as files of their documents (a note
   as a message).
-- They stay drafts and cannot be posted: their amounts are already in the opening entry at the cut-off, so the
-  balances, the open items and the reconciliation are the same with or without history. Loading again creates and
+- They are cancelled and cannot be posted: their amounts are already in the opening entry at the cut-off, so the
+  balances, the open items and the reconciliation are the same with or without history. Cancelled, not draft, so the
+  lock dates of the period before the migration can be set (Odoo refuses a lock date with drafts in the period).
+- Their lines take the taxes as the open estimates and purchase orders do: in the US edition (TAX or NON on the line)
+  the tax of the transaction (TxnTaxDetail), so their totals are the ones of QuickBooks; a tax code with rates that
+  became no tax of Odoo stops the document and the load log says to map it. Loading again creates and
   downloads nothing twice.
 
 ## 20.0.1.1.11 (unreleased)
