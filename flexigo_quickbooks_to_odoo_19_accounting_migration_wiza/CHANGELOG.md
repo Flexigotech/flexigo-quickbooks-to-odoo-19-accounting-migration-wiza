@@ -1,10 +1,13 @@
+## 17.0.1.1.16 (2026-12-10)
+- No Live Preview button on the App Store page for now: the public FlexigoTech demo does not have this module yet,
+  so the button opened an action the demo does not have.
+
 ## 17.0.1.1.15 (2026-12-10)
 - App Store page: the module is free and its only payment is the FlexigoTech Cloud subscription, with a 14-day free trial (no more one-off payment or 9 EUR). No change in the module itself.
 
 # Changelog — QuickBooks to Odoo Migration Wizard
 
 ## 17.0.1.1.14 (unreleased)
-- Live Preview on the App Store page: it opens the public FlexigoTech demo on QuickBooks Connections.
 - Support mail comercial@flexigotech.com in the manifest, the App Store page and the README (the page and the README said flexigobe.com).
 - The App Store page says every purchase includes 2 months of support (install, set up and get it working, by
   email and video call), and that support for the service stays included while you are subscribed.
