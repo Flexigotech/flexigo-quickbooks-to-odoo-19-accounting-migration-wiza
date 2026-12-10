@@ -1029,16 +1029,15 @@ class TestQbOpening(RelayStandIn, TransactionCase):
             self.assertIsNone(re.search(price, html), price)
         self.assertIn('The module itself is free and works with an active FlexigoTech Cloud subscription', html)
 
-    def test_30_the_page_has_live_preview_support_mail_and_two_months(self):
-        """Cola 1117: the Live Preview button (live_test_url to the public demo, never the shop), the support mail of
+    def test_30_the_page_has_no_live_preview_yet_support_mail_and_two_months(self):
+        """Cola 1117: no Live Preview button (live_test_url) while the public demo does not have the module (NOPASA of
+        equipo-victor 20261210-062949: it opened «The action ... does not exist»), the support mail of
         19/20 at flexigotech.com (it still said flexigobe.com), the standard 2 months of support, and QuickBooks Online
         in the summary so a search for quickbooks finds it."""
         from odoo.modules.module import get_manifest
         module = 'flexigo_quickbooks_to_odoo_19_accounting_migration_wiza'
         manifest = get_manifest(module)
-        self.assertEqual(manifest.get('live_test_url'), 'https://demo.flexigotech.com/web/login?login=demo'
-                         '&redirect=%2Fodoo%2Faction-' + module + '.action_qb_connection')
-        self.assertTrue(self.env.ref(module + '.action_qb_connection'))   # the demo opens an action that exists
+        self.assertNotIn('live_test_url', manifest)   # back when the demo has the module and opens its action
         self.assertEqual(manifest['support'], 'comercial@flexigotech.com')
         self.assertIn('QuickBooks Online', manifest['name'] + manifest['summary'])
         with file_open(module + '/static/description/index.html') as page:
