@@ -675,10 +675,10 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         ]
 
     def test_16_without_employees_the_employees_and_hours_are_said_once_in_the_log_of_the_load(self):
-        if 'hr.employee' in self.env:
-            self.skipTest('Employees (hr) is installed: test_17 and test_18')
+        # an Odoo without Employees, also where hr is installed (the gate installs Timesheets for test_17 and test_18)
         self._people()
-        load = self._load()
+        with patch.object(type(self.connection), '_qb_has_employees', return_value=False):
+            load = self._load()
         self.assertEqual(self._loaded('custom', 'TrialBalance').state, 'posted', load.error_messages)
         self.assertEqual(load.records_failed, 2, load.error_messages)
         self.assertEqual(load.error_messages.count('employee 55: QuickBooks has 3 employees and Employees is not '
