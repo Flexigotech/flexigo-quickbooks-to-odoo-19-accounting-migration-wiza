@@ -1037,7 +1037,8 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         from odoo.modules.module import get_manifest
         module = 'flexigo_quickbooks_to_odoo_19_accounting_migration_wiza'
         manifest = get_manifest(module)
-        self.assertNotIn('live_test_url', manifest)   # back when the demo has the module and opens its action
+        # Odoo fills the manifest with defaults ('live_test_url': ''), so the key is always there: it must be empty
+        self.assertFalse(manifest.get('live_test_url'))   # back when the demo has the module and opens its action
         self.assertEqual(manifest['support'], 'comercial@flexigotech.com')
         self.assertIn('QuickBooks Online', manifest['name'] + manifest['summary'])
         with file_open(module + '/static/description/index.html') as page:
