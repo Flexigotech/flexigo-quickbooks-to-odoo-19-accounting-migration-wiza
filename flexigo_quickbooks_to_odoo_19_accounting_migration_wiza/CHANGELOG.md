@@ -1,3 +1,6 @@
+## 17.0.1.1.15 (2026-12-10)
+- App Store page: the module is free and its only payment is the FlexigoTech Cloud subscription, with a 14-day free trial (no more one-off payment or 9 EUR). No change in the module itself.
+
 # Changelog — QuickBooks to Odoo Migration Wizard
 
 ## 17.0.1.1.14 (unreleased)

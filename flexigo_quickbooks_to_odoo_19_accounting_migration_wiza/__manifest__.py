@@ -5,7 +5,7 @@
     'support': 'comercial@flexigotech.com',
     'live_test_url': 'https://demo.flexigotech.com/web/login?login=demo&redirect=%2Fodoo%2Faction-flexigo_quickbooks_to_odoo_19_accounting_migration_wiza.action_qb_connection',
     'name': 'QuickBooks Migration Odoo',
-    'version': '17.0.1.1.14',
+    'version': '17.0.1.1.15',
     'category': 'Accounting/Data Migration',
     'license': 'OPL-1',
     'summary': 'Move QuickBooks Online into Odoo 17 once, at a cut-off date. Needs FlexigoTech Cloud subscription (from 49 EUR/month, VAT excl.). Moves your QuickBooks Online books into Odoo 17 at a cut-off date: master data, one opening entry with the open items, stock and a reconciliation account by account.',
