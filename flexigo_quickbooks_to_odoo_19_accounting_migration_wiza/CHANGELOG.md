@@ -1,6 +1,9 @@
 ## 18.0.1.1.16 (2026-12-10)
 - No Live Preview button on the App Store page for now: the public FlexigoTech demo does not have this module yet,
   so the button opened an action the demo does not have.
+- Tests: the tests of the employees and their hours (test_17, test_18) run in the gate with Timesheets installed,
+  through a test-only module outside the module folder (test_bridges/flexigo_quickbooks_hr_test_bridge, not
+  published: the App Store and Odoo.sh only read the modules at the top of the repository). Nothing changes in use.
 
 ## 18.0.1.1.15 (2026-12-10)
 - App Store page: the module is free and its only payment is the FlexigoTech Cloud subscription, with a 14-day free trial (no more one-off payment or 9 EUR). No change in the module itself.
