@@ -1467,16 +1467,20 @@ class QbConnection(models.Model):
             raise UserError(message % {'count': Staged.search_count(domain)})
         return None
 
+    def _qb_has_employees(self):
+        """Cola 1119: Employees (hr) is installed (a method, so the test of the load without it runs with hr too)."""
+        return 'hr.employee' in self.env
+
     def _qb_has_timesheets(self):
         """Cola 1119: Timesheets (hr_timesheet) is installed: it gives the analytic lines of Odoo their project."""
-        return 'hr.employee' in self.env and 'project_id' in self.env['account.analytic.line']._fields
+        return self._qb_has_employees() and 'project_id' in self.env['account.analytic.line']._fields
 
     def _qb_load_employee(self, staging, row):
         """Cola 1119: an employee of QuickBooks (IntuitNamesTypes.xsd, Employee) is an employee of Odoo in the company
         of the project, with its work email and phones and its hourly cost (CostRate, which costs its timesheets);
         archived when it is inactive or released. One of the company with the same work email is linked, not made
         twice. Its SSN, birth date, gender and home address stay in QuickBooks. Loading again changes nothing."""
-        if 'hr.employee' not in self.env:
+        if not self._qb_has_employees():
             return self._qb_not_installed(staging, _('QuickBooks has %(count)s employees and Employees is not installed in '
                                                      'Odoo: they were not loaded. Install Employees and load again.'))
         project = staging.project_id
