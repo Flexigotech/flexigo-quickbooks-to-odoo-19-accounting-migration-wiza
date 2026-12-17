@@ -1123,3 +1123,38 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertFalse(self._loaded('custom', 'TrialBalance'))
         self.assertIn('1037', load.error_messages)
         self.assertIn('Map the classes and the locations to different analytic plans', load.error_messages)
+
+    def test_33_a_negative_line_or_a_discount_beyond_its_lines_never_passes_100(self):
+        """R-k 20261217-160612 (I1): a line with a negative amount and no class (a refund on the invoice), or a discount
+        of a class bigger than the lines of that class, used to push the other class past 100 % of its plan (133 % and
+        200 %), and Odoo does not check the analytic of receivable and payable lines, so the analytic item of the open
+        item came out inflated. Each class nets its lines and discounts; one that nets to zero or less takes no share,
+        and the shares are of what the classes that are left add up to (no class counts as one that is left out): no
+        plan ever passes 100 % and no share is negative."""
+        self._dimensions()
+        amy, lyon = self.intuit['Invoice']
+        amy['Line'] = [
+            {'Amount': 200.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': -50.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {}}]
+        lyon.pop('ClassRef')
+        lyon['Line'] = [
+            {'Amount': 100.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': 150.0, 'DetailType': 'DiscountLineDetail', 'DiscountLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': 100.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {'ClassRef': _ref('6', 'West')}}]
+        load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        east, west, garden = (self._loaded(kind, key) for kind, key in (('class', '5'), ('class', '6'),
+                                                                         ('location', '1')))
+
+        def distribution(label):
+            line = self._lines('QB1200').filtered(lambda line: line.name == label)
+            return line, {int(key): value for key, value in (line.analytic_distribution or {}).items()}
+
+        # 1037: East 200 and -50 with no class: East is all of what is open (it was 133.33 %), Garden all of it too
+        amy_line, amy_split = distribution('1037')
+        self.assertEqual(amy_split, {east.id: 100.0, garden.id: 100.0})
+        # 1038: East 100 - 150 nets below zero and takes no share; West is all of it (it was 200 %)
+        self.assertEqual(distribution('1038')[1], {west.id: 100.0})
+        # posted: each analytic item is at most what is open, never 133 % of it
+        self.assertEqual(sorted(abs(amount) for amount in amy_line.analytic_line_ids.mapped('amount')),
+                         [abs(amy_line.balance)] * 2)
