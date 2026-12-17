@@ -1051,3 +1051,75 @@ class TestQbOpening(RelayStandIn, TransactionCase):
         self.assertEqual(html.count('Every purchase includes 2 months of support: we help you install it, set it up and '
                                     'get it working, by email and video call. While you\'re subscribed, support for '
                                     'the service stays included.'), 2)   # under the price and in Before you buy
+
+    def _dimensions(self, location_plan=None):
+        """Casuística 3 (p257): classes East and West to a plan of classes, North not migrated, the location Garden to a
+        plan of locations (or to location_plan)."""
+        plan_class = self.env['account.analytic.plan'].create({'name': 'QB opening classes'})
+        plan_location = location_plan or self.env['account.analytic.plan'].create({'name': 'QB opening locations'})
+        Default = self.env['qb.dimension.default.map']
+        for name, vals in (('East', {'analytic_plan_id': plan_class.id}), ('West', {'analytic_plan_id': plan_class.id}),
+                           ('North', {'do_not_migrate': True})):
+            Default.create(dict(vals, dimension_type='class', source_value=name))
+        Default.create({'dimension_type': 'location', 'source_value': 'Garden', 'analytic_plan_id': plan_location.id})
+        self.intuit['Class'] = [{'Id': i, 'Name': name, 'FullyQualifiedName': name, 'Active': True}
+                                for i, name in (('5', 'East'), ('6', 'West'), ('7', 'North'))]
+        self.intuit['Department'] = [{'Id': '1', 'Name': 'Garden', 'FullyQualifiedName': 'Garden', 'Active': True}]
+        amy, lyon = self.intuit['Invoice']
+        # Intuit, categorize-income-and-expenses: «For sales transactions, class tracking is supported at either the
+        # transaction level or line level. For expense transactions, class tracking is supported only at the line
+        # level»; the location is the DepartmentRef of the transaction (Finance.xsd, Transaction)
+        amy.update(DepartmentRef=_ref('1', 'Garden'), Line=[
+            {'Amount': 200.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': 100.0, 'DetailType': 'GroupLineDetail', 'GroupLineDetail': {'Line': [
+                {'Amount': 60.0, 'DetailType': 'SalesItemLineDetail',
+                 'SalesItemLineDetail': {'ClassRef': _ref('6', 'West')}},
+                {'Amount': 40.0, 'DetailType': 'SalesItemLineDetail',
+                 'SalesItemLineDetail': {'ClassRef': _ref('7', 'North')}}]}},
+            # a discount of a class lowers that class; one of the whole document (no class) lowers every line alike
+            {'Amount': 20.0, 'DetailType': 'DiscountLineDetail', 'DiscountLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': 30.0, 'DetailType': 'DiscountLineDetail', 'DiscountLineDetail': {'PercentBased': False}},
+            {'Amount': 250.0, 'DetailType': 'SubTotalLineDetail', 'SubTotalLineDetail': {}}])
+        lyon.update(ClassRef=_ref('6', 'West'), Line=[
+            {'Amount': 100.0, 'DetailType': 'SalesItemLineDetail', 'SalesItemLineDetail': {'ClassRef': _ref('5', 'East')}}])
+        self.intuit['Bill'][0].update(Line=[
+            {'Amount': 100.0, 'DetailType': 'AccountBasedExpenseLineDetail',
+             'AccountBasedExpenseLineDetail': {'ClassRef': _ref('5', 'East')}},
+            {'Amount': 8.09, 'DetailType': 'AccountBasedExpenseLineDetail', 'AccountBasedExpenseLineDetail': {}}])
+        return plan_class, plan_location
+
+    def test_31_the_class_and_location_of_an_open_item_are_its_analytic(self):
+        """Casuística 3 (p257): an open invoice, credit note or bill brings its class and location to its line of the
+        opening entry as analytic distribution, so the receivables and payables by class or location add up in Odoo.
+        A class of the whole document is all of it; classes of its lines take their share of what the lines add up to;
+        a class marked Do Not Migrate is left out."""
+        self._dimensions()
+        load = self._load()
+        self.assertEqual(load.records_failed, 0, load.error_messages)
+        east, west, garden = (self._loaded(kind, key) for kind, key in (('class', '5'), ('class', '6'),
+                                                                         ('location', '1')))
+        self.assertFalse(self._loaded('class', '7'))
+        self.assertTrue(east and west and garden)
+
+        def distribution(code, label):
+            line = self._lines(code).filtered(lambda line: line.name == label)
+            return {int(key): value for key, value in (line.analytic_distribution or {}).items()}
+
+        # 1037: East 200 - 20, West 60, North 40 (not migrated) of 280, and Garden for all of it
+        self.assertEqual(distribution('QB1200', '1037'), {east.id: 64.29, west.id: 21.43, garden.id: 100.0})
+        self.assertEqual(distribution('QB1200', '1038'), {west.id: 100.0})   # the class of the document wins
+        self.assertEqual(distribution('QB2000', 'B-77'), {east.id: 92.52})   # 100 of 108.09; 8.09 with no class
+        # posted: the analytic items of the open invoice are there, in its plans
+        amy = self._lines('QB1200').filtered(lambda line: line.name == '1037')
+        self.assertEqual(sorted(abs(amount) for amount in amy.analytic_line_ids.mapped('amount')),
+                         [64.29, 192.87, 300.0])
+
+    def test_32_a_class_and_a_location_in_the_same_plan_are_said_not_doubled(self):
+        """Casuística 3 (p257): with the classes and the locations in one analytic plan, an open item with both would
+        count twice in it (100 % of its class and 100 % of its location): it is said, and no opening entry is made."""
+        plan_class, _plan = self._dimensions()
+        self.env['qb.dimension.default.map'].search([('source_value', '=', 'Garden')]).analytic_plan_id = plan_class
+        load = self._load()
+        self.assertFalse(self._loaded('custom', 'TrialBalance'))
+        self.assertIn('1037', load.error_messages)
+        self.assertIn('Map the classes and the locations to different analytic plans', load.error_messages)
