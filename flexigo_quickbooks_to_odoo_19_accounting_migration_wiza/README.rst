@@ -89,7 +89,9 @@ Migrating
 3. **Mappings** (the mapping set of the project): accounts by an Account Type value (source: the Id, number or name
    of the QuickBooks account; target: an Odoo account, or the code of a new account) or else by account number;
    classes and departments by the dimension mapping (an analytic account, the plan to create it in, or Do Not
-   Migrate).
+   Migrate). Each open item of the opening entry keeps its class and department as its analytic distribution: the
+   class of the document, or each class of its lines by its share of the amount; map classes and departments to
+   different plans.
 4. **Load** (a migration run of type Load): creates the records in the company of the project, archived when they are
    inactive in QuickBooks. Loading again updates the same records, never creates again what you deleted, and posts
    the opening entry and the stock only once. What cannot be loaded (an unmapped account, class or department, a

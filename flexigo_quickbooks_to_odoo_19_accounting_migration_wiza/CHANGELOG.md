@@ -1,3 +1,10 @@
+## 18.0.1.1.17 (2026-12-17)
+- The open invoices, bills and credit notes keep their QuickBooks class and location (department) in the opening entry:
+  their line carries them as analytic distribution, so the receivables and payables by class or location add up in
+  Odoo. A class of the whole document is all of it; classes of its lines take their share of what the lines add up to (a
+  discount of a class lowers it); a class or location marked Do Not Migrate is left out. With classes and locations
+  mapped to the same analytic plan, the item would count twice in it: the load says so and makes no opening entry.
+
 ## 18.0.1.1.16 (2026-12-10)
 - No Live Preview button on the App Store page for now: the public FlexigoTech demo does not have this module yet,
   so the button opened an action the demo does not have.
