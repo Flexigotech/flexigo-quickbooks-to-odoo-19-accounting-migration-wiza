@@ -1099,6 +1099,9 @@ class QbConnection(models.Model):
                     'date_maturity': row.get('DueDate') or False, 'balance': currency.round(sign * float(home))}
             if foreign:
                 line.update(currency_id=foreign.id, amount_currency=foreign.round(sign * float(amount)))
+            analytic = self._qb_analytic(project, row, label)
+            if analytic:
+                line['analytic_distribution'] = analytic
             items.setdefault(account.id, []).append(line)
         if problems:
             raise UserError(_('These open invoices, bills or credit notes cannot go into the opening entry (their '
@@ -1106,6 +1109,50 @@ class QbConnection(models.Model):
                               'account for them, or their currency is not in Odoo or has no HomeBalance or '
                               'ExchangeRate): %s.', ', '.join(problems)))
         return items
+
+    def _qb_analytic(self, project, row, label):
+        """Casuística 3 (p257): the class and the location of an open item as the analytic distribution of its line of
+        the opening entry. Intuit (…/workflows/categorize-income-and-expenses): «For sales transactions, class tracking
+        is supported at either the transaction level or line level. For expense transactions, class tracking is
+        supported only at the line level»; the location is the DepartmentRef of the transaction (Finance.xsd,
+        Transaction). What is open is the whole document, so each class of its lines takes its share of what the lines
+        add up to (a discount of a class lowers it; one with no class lowers every line alike and is left out). A class
+        or location marked Do Not Migrate is left out; one plan for both would count the item twice there: said."""
+        location = self._qb_linked(project, 'location', (row.get('DepartmentRef') or {}).get('value'))
+        whole = self._qb_linked(project, 'class', (row.get('ClassRef') or {}).get('value'))
+        shares, total = {}, 0.0
+        if whole:
+            shares, total = {whole: 1.0}, 1.0
+        else:
+            lines = list(row.get('Line') or [])
+            for line in lines:
+                kind = line.get('DetailType')
+                detail = line.get(kind) or {}
+                if kind == 'GroupLineDetail':   # a bundle: its lines are the ones with an amount and a class
+                    lines += detail.get('Line') or []
+                    continue
+                ref = (detail.get('ClassRef') or {}).get('value')
+                if kind == 'DiscountLineDetail' and ref:
+                    amount = -float(line.get('Amount') or 0)
+                elif kind in ('SalesItemLineDetail', 'ItemBasedExpenseLineDetail', 'AccountBasedExpenseLineDetail'):
+                    amount = float(line.get('Amount') or 0)
+                else:
+                    continue
+                total += amount
+                analytic = self._qb_linked(project, 'class', ref)
+                if analytic:
+                    shares[analytic] = shares.get(analytic, 0.0) + amount
+        distribution = {str(analytic.id): 100.0 * share / total
+                        for analytic, share in shares.items() if total > 0 and share > 0}
+        if location:
+            if location.root_plan_id in self.env['account.analytic.account'].browse(
+                    [int(key) for key in distribution]).root_plan_id:
+                raise UserError(_('The open item %(item)s has a class and a location in the same analytic plan '
+                                  '(%(plan)s): it would count twice there. Map the classes and the locations to '
+                                  'different analytic plans.',
+                                  item=label, plan=location.root_plan_id.name))
+            distribution[str(location.id)] = 100.0
+        return distribution
 
     def _qb_currency(self, code):
         """Cola 1116: the currency of Odoo with that code, activated if it was not (an open item, estimate or purchase
