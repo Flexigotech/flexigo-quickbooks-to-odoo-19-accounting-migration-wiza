@@ -1119,12 +1119,17 @@ class QbConnection(models.Model):
         supported only at the line level»; the location is the DepartmentRef of the transaction (Finance.xsd,
         Transaction). What is open is the whole document, so each class of its lines takes its share of what the lines
         add up to (a discount of a class lowers it; one with no class lowers every line alike and is left out). A class
-        or location marked Do Not Migrate is left out; one plan for both would count the item twice there: said."""
+        or location marked Do Not Migrate is left out; one plan for both would count the item twice there: said.
+        R-k 20261217-160612 (I1): each class nets its lines and discounts, and the lines with no class (or with a class
+        left out) net as one more group that takes no analytic. A group that nets to zero or less cannot take a share
+        of what is open (a negative percentage, or one that pushes the rest past 100 %): it lowers the others alike,
+        as a discount with no class does, so the shares are of what the groups above zero add up to. No plan passes
+        100 % (Odoo does not check the analytic of receivable and payable lines) and no share is negative."""
         location = self._qb_linked(project, 'location', (row.get('DepartmentRef') or {}).get('value'))
         whole = self._qb_linked(project, 'class', (row.get('ClassRef') or {}).get('value'))
-        shares, total = {}, 0.0
+        shares = {}
         if whole:
-            shares, total = {whole: 1.0}, 1.0
+            shares = {whole: 1.0}
         else:
             lines = list(row.get('Line') or [])
             for line in lines:
@@ -1140,12 +1145,11 @@ class QbConnection(models.Model):
                     amount = float(line.get('Amount') or 0)
                 else:
                     continue
-                total += amount
-                analytic = self._qb_linked(project, 'class', ref)
-                if analytic:
-                    shares[analytic] = shares.get(analytic, 0.0) + amount
+                analytic = self._qb_linked(project, 'class', ref) or None   # None: no class, or one left out
+                shares[analytic] = shares.get(analytic, 0.0) + amount
+        total = sum(share for share in shares.values() if share > 0)
         distribution = {str(analytic.id): 100.0 * share / total
-                        for analytic, share in shares.items() if total > 0 and share > 0}
+                        for analytic, share in shares.items() if analytic and share > 0}
         if location:
             if location.root_plan_id in self.env['account.analytic.account'].browse(
                     [int(key) for key in distribution]).root_plan_id:
