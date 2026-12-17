@@ -1,3 +1,9 @@
+## 20.0.1.1.18 (2026-12-17)
+- The class split of an open item never passes 100 % in an analytic plan: a line with a negative amount and no
+  class (a refund on the invoice), or a discount of a class bigger than the lines of that class, used to give the
+  other class 133 % or 200 % of what is open. Each class nets its lines and discounts; one that nets to zero or
+  less takes no share and lowers the others alike, as a discount with no class does.
+
 ## 20.0.1.1.17 (2026-12-17)
 - The open invoices, bills and credit notes keep their QuickBooks class and location (department) in the opening entry:
   their line carries them as analytic distribution, so the receivables and payables by class or location add up in
